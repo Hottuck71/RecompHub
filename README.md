@@ -1,12 +1,13 @@
 # Recomp Hub
 
-One launcher for all three recomps:
+One launcher for all four recomps:
 
 | Game | Recomp |
 |---|---|
 | Wii Sports Resort | [ResortRecomp](https://github.com/Hottuck71/ResortRecomp) |
 | Wii Party | [PartyRecomp](https://github.com/Hottuck71/PartyRecomp) |
 | Mario Party 9 | [Party9Recomp](https://github.com/Hottuck71/Party9Recomp) |
+| Wii Sports | [SportsRecomp](https://github.com/Hottuck71/SportsRecomp) |
 
 Recomp Hub contains no game code or data, and it downloads none: each recomp's release contains none either, and
 the game is built on your PC from your own disc.
@@ -43,7 +44,7 @@ Put `RecompHub.exe` in a folder with plenty of free space (about 20 GB per game)
 
 The hub makes a `Tile art` folder next to itself. Put a picture for each game in it (.jpg, .png, .bmp or .gif), named
 after the game: `Wii Sports Resort.jpg` or `resort.jpg`, `Wii Party.jpg` or `party.jpg`, `Mario Party 9.jpg` or
-`marioparty9.jpg` (the recomp's name works too). The picture fills that game's tile, cropped to fit; wide pictures
+`marioparty9.jpg`, `Wii Sports.jpg` or `sports.jpg` (the recomp's name works too). The picture fills that game's tile, cropped to fit; wide pictures
 (about 4:3) fit best. New pictures show up when you come back to the hub.
 
 A game without a picture of yours shows its box art instead: the hub downloads it once from
@@ -61,7 +62,7 @@ hub.
 
 ## Online
 
-One relay server works for all three games.
+One relay server works for all four games.
 
 - **Set up my server for me** runs the relay hidden on this PC, adds a Windows Firewall rule (Windows asks first),
   asks your router to forward TCP port 51020 (UPnP), shows your addresses, and points every installed game at the
@@ -93,11 +94,11 @@ static const Game GAMES[] = {
     {L"Wii Sports Resort", L"ResortRecomp", L"Hottuck71/ResortRecomp", L"Wuhu Island's sports: ..."},
     ...
 };
-#define NGAMES 3
+#define NGAMES 4
 ```
 
 Add a line (title, folder name, GitHub `owner/repo`, one-line description), raise `NGAMES`, and build. The home screen has
-room for four tiles (a new recomp gets a plain blue one; `game_art` in `src/look.c` picks each picture). The recomp must work the way these three do: a GitHub release with a `.zip` holding
+room for four tiles (a new recomp gets a plain blue one; `game_art` in `src/look.c` picks each picture). The recomp must work the way these four do: a GitHub release with a `.zip` holding
 `Launcher.exe`, that launcher accepting `--test-build <disc>`, and the built game named `<folder name>-Game.exe`.
 
 ## How it works

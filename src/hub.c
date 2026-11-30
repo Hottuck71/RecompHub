@@ -1,5 +1,5 @@
-/* Recomp Hub: one launcher for ResortRecomp (Wii Sports Resort), PartyRecomp (Wii Party) and Party9Recomp
-   (Mario Party 9).
+/* Recomp Hub: one launcher for ResortRecomp (Wii Sports Resort), PartyRecomp (Wii Party), Party9Recomp
+   (Mario Party 9) and SportsRecomp (Wii Sports).
 
    For each game it downloads that recomp's latest release from GitHub, unpacks it into Games\<name> beside
    this program, and builds the game from the player's own disc by running that recomp's own launcher headless
@@ -7,7 +7,7 @@
    and online rooms.
 
    Online: "Set up my server for me" runs the relay server (wsr_relay.exe, shipped with every recomp; one relay
-   serves all three games) hidden on this PC, adds a Windows Firewall rule (Windows asks first), asks the router
+   serves all four games) hidden on this PC, adds a Windows Firewall rule (Windows asks first), asks the router
    to open the port with UPnP, finds this PC's addresses, and points every installed game at the server.
    "Join a friend's server" points every installed game at someone else's.
 
@@ -51,7 +51,7 @@
 #include <wctype.h>
 #include <wincodec.h>
 
-#define HUB_VERSION L"1.6.0"
+#define HUB_VERSION L"1.7.0"
 #define RELAY_PORT 51020
 #define RELAY_PORT_S L"51020"
 #define FIREWALL_RULE L"Recomp Hub relay"
@@ -70,14 +70,16 @@ static const Game GAMES[] = {
      L"Board games, party modes and minigames for up to four players."},
     {L"Mario Party 9", L"Party9Recomp", L"Hottuck71/Party9Recomp",
      L"Mario Party's boards and minigames for up to four players."},
+    {L"Wii Sports", L"SportsRecomp", L"Hottuck71/SportsRecomp",
+     L"Tennis, baseball, bowling, golf and boxing for up to four players."},
 };
-#define NGAMES 3
+#define NGAMES 4
 #define PAGE_ONLINE NGAMES
 #define PAGE_HOME (NGAMES + 1)
 
 /* ---- controls ---- */
 enum {
-    ID_NAV = 100, /* ID_NAV + 0..3 */
+    ID_NAV = 100, /* ID_NAV + 0..NGAMES */
     ID_TITLE = 200, ID_BLURB, ID_G1, ID_G2, ID_G3, ID_GETSTATUS, ID_DOWNLOAD, ID_EXISTING, ID_DLPROG,
     ID_ROMLBL, ID_ROM, ID_ROMBROWSE, ID_TOOLLBL, ID_TOOL, ID_TOOLBROWSE, ID_BUILD, ID_BUILDSTATUS, ID_BUILDDETAIL,
     ID_BUILDPROG, ID_PLAY, ID_OPENDIR, ID_PLAYNOTE, ID_UNINSTALL,
@@ -1108,7 +1110,7 @@ static void create_controls(void) {
     add(L"STATIC", L"Play opens the game's own launcher: graphics, controllers, Mii Maker and online rooms.", 0, X + 348, 450, W - 362, 48, ID_PLAYNOTE, g_font_small);
     /* the online page */
     add(L"STATIC", L"Play online", 0, X, 16, W, 36, ID_OTITLE, g_font_big);
-    add(L"STATIC", L"Online play goes through a small relay server (one works for all three games). One person runs it; "
+    add(L"STATIC", L"Online play goes through a small relay server (one works for all four games). One person runs it; "
                    L"everyone else only types its address.", 0, X, 54, W, 36, ID_OBLURB, NULL);
     add(L"BUTTON", L"Set up my server for me", WS_TABSTOP | BS_DEFPUSHBUTTON, X + 16, 122, 220, 36, ID_HOST, NULL);
     add(L"BUTTON", L"Stop server", WS_TABSTOP, X + 246, 122, 120, 36, ID_STOP, NULL);

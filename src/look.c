@@ -101,15 +101,17 @@ static void draw_stripes(Canvas* c) {
 }
 
 /* ---- tile pictures: drawn from shapes, one look per game ---- */
-enum { ART_RESORT, ART_PARTY, ART_MP9, ART_ONLINE, ART_OTHER };
+enum { ART_RESORT, ART_PARTY, ART_MP9, ART_ONLINE, ART_OTHER, ART_SPORTS };
 static int game_art(int i) {
     if (!wcscmp(GAMES[i].repo, L"ResortRecomp")) return ART_RESORT;
     if (!wcscmp(GAMES[i].repo, L"PartyRecomp")) return ART_PARTY;
     if (!wcscmp(GAMES[i].repo, L"Party9Recomp")) return ART_MP9;
+    if (!wcscmp(GAMES[i].repo, L"SportsRecomp")) return ART_SPORTS;
     return ART_OTHER;
 }
 static COLORREF art_shadow(int art) { /* the colour under a tile's white title */
-    static const COLORREF k[] = {RGB(16, 48, 132), RGB(196, 78, 0), RGB(112, 0, 14), RGB(0, 92, 62), RGB(30, 34, 96)};
+    static const COLORREF k[] = {RGB(16, 48, 132), RGB(196, 78, 0), RGB(112, 0, 14), RGB(0, 92, 62), RGB(30, 34, 96),
+                                 RGB(20, 96, 40)};
     return k[art];
 }
 static uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
@@ -166,6 +168,38 @@ static Col art_at(int art, float u, float v, float aspect, float pix) {
             k = mixc(k, rgb(150, 70, 0), clampf(.5f - (d - pix * 1.5f) / pix, 0, 1)); /* a darker rim */
             k = mixc(k, mixc(rgb(255, 236, 120), rgb(255, 190, 30), (v - st[n][1]) / st[n][2] * .5f + .5f), clampf(.5f - d / pix, 0, 1));
         }
+        break;
+    }
+    case ART_SPORTS: { /* a tennis court seen from the baseline under a pale sky, and a ball in the air */
+        float horizon = .46f;
+        if (v < horizon) {
+            k = mixc(rgb(120, 186, 246), rgb(222, 240, 255), v / horizon);
+        } else {
+            float t = (v - horizon) / (1.f - horizon); /* 0 at the far end, 1 at the near */
+            k = mixc(rgb(64, 154, 74), rgb(34, 120, 52), t);
+            float depth = .08f + .92f * t;                    /* the court narrows into the distance */
+            float cx = (u - .5f) * aspect / depth;            /* across the court, in near-end units */
+            float line = pix * 1.4f / depth;
+            float sides[] = {-.62f, -.46f, 0.f, .46f, .62f};  /* doubles and singles sidelines, the centre line */
+            for (size_t n = 0; n < sizeof sides / sizeof *sides; n++) {
+                if (n == 2 && t < .42f) continue;              /* the centre line starts at the service line */
+                k = mixc(k, WHITE, clampf(.5f - (fabsf(cx - sides[n]) - line) / (pix / depth), 0, 1) * .92f);
+            }
+            float rows[] = {.02f, .42f};                      /* the far baseline and the service line */
+            for (size_t n = 0; n < 2; n++)
+                if (fabsf(cx) < .62f) k = mixc(k, WHITE, clampf(.5f - (fabsf(t - rows[n]) - pix) / pix, 0, 1) * .92f);
+        }
+        float bx = (u - .76f) * aspect, by = v - .26f, r = .13f; /* the ball, with its seam */
+        float d = sqrtf(bx * bx + by * by);
+        if (d < r + pix) {
+            Col ball = mixc(rgb(236, 248, 92), rgb(170, 196, 30), clampf((bx + by) / (2.f * r) + .5f, 0, 1));
+            float seam = fabsf(sqrtf((bx - r * .95f) * (bx - r * .95f) + by * by) - r * .78f);
+            float seam2 = fabsf(sqrtf((bx + r * .95f) * (bx + r * .95f) + by * by) - r * .78f);
+            ball = mixc(ball, WHITE, clampf(.5f - (fminf(seam, seam2) - pix * 1.2f) / pix, 0, 1) * .95f);
+            k = mixc(k, ball, clampf(.5f - (d - r) / pix, 0, 1));
+        }
+        float sx = (u - .76f) * aspect, sy = v - .62f; /* its shadow on the court */
+        k = mixc(k, BLACK, .18f * expf(-(sx * sx * 40.f + sy * sy * 900.f)));
         break;
     }
     case ART_ONLINE: { /* green with rings spreading out, like a signal */
@@ -231,6 +265,7 @@ static const wchar_t* game_id(int i) { /* the USA disc each recomp is built from
     if (!wcscmp(GAMES[i].repo, L"ResortRecomp")) return L"RZTE01";
     if (!wcscmp(GAMES[i].repo, L"PartyRecomp")) return L"SUPE01";
     if (!wcscmp(GAMES[i].repo, L"Party9Recomp")) return L"SSQE01";
+    if (!wcscmp(GAMES[i].repo, L"SportsRecomp")) return L"RSPE01";
     return NULL;
 }
 static void cover_path(int i, wchar_t* out) {
@@ -329,6 +364,7 @@ static void ensure_art_folder(void) {
                         "  Wii Sports Resort.jpg   (or resort.jpg)\r\n"
                         "  Wii Party.jpg           (or party.jpg)\r\n"
                         "  Mario Party 9.jpg       (or marioparty9.jpg)\r\n"
+                        "  Wii Sports.jpg          (or sports.jpg)\r\n"
                         "Wide pictures fit best (about 4:3).\r\n"
                         "A game without a picture here shows its box art, downloaded from GameTDB into the Covers folder.\r\n";
         write_file(note, t, (DWORD)strlen(t));
