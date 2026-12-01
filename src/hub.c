@@ -51,7 +51,7 @@
 #include <wctype.h>
 #include <wincodec.h>
 
-#define HUB_VERSION L"1.7.0"
+#define HUB_VERSION L"1.8.0"
 #define RELAY_PORT 51020
 #define RELAY_PORT_S L"51020"
 #define FIREWALL_RULE L"Recomp Hub relay"
@@ -63,19 +63,23 @@ typedef struct {
     const wchar_t *title, *repo, *github, *blurb;
 } Game;
 
-static const Game GAMES[] = {
+static const Game GAMES[] = { /* in the home screen's order: three to a page */
+    {L"Wii Sports", L"SportsRecomp", L"Hottuck71/SportsRecomp",
+     L"Tennis, baseball, bowling, golf and boxing for up to four players."},
     {L"Wii Sports Resort", L"ResortRecomp", L"Hottuck71/ResortRecomp",
      L"Wuhu Island's sports: swordplay, bowling, archery, table tennis and more."},
     {L"Wii Party", L"PartyRecomp", L"Hottuck71/PartyRecomp",
      L"Board games, party modes and minigames for up to four players."},
     {L"Mario Party 9", L"Party9Recomp", L"Hottuck71/Party9Recomp",
      L"Mario Party's boards and minigames for up to four players."},
-    {L"Wii Sports", L"SportsRecomp", L"Hottuck71/SportsRecomp",
-     L"Tennis, baseball, bowling, golf and boxing for up to four players."},
 };
 #define NGAMES 4
+#define PER_PAGE 3 /* tiles on each page of the home screen */
+#define HOME_PAGES ((NGAMES + PER_PAGE - 1) / PER_PAGE)
 #define PAGE_ONLINE NGAMES
 #define PAGE_HOME (NGAMES + 1)
+#define PAGE_MODS (NGAMES + 2)    /* g_mods_game's mods */
+#define PAGE_OPTIONS (NGAMES + 3) /* the hub's look, updates and music */
 
 /* ---- controls ---- */
 enum {
@@ -86,6 +90,9 @@ enum {
     ID_OTITLE = 300, ID_OBLURB, ID_OG1, ID_HOST, ID_STOP, ID_COPY, ID_OSTATUS, ID_AUTOSTART, ID_OG2, ID_JOINLBL,
     ID_JOIN, ID_USEJOIN, ID_JOINNOTE, ID_UNSERVER,
     ID_HEAD = 400, ID_SUBHEAD, ID_AUTOUPDATE, ID_UPDATENOTE,
+    ID_MODS = 500, ID_MTITLE, ID_MBLURB, ID_MLIST, ID_MADDFILE, ID_MADDDIR, ID_MREMOVE, ID_MOPEN, ID_MDOLPHIN, ID_MDOLPHINNOTE,
+    ID_MPLAY, ID_MSTATUS,
+    ID_PTITLE = 600, ID_PLOOKWII, ID_PLOOKCLASSIC, ID_PAUTO, ID_PMUSIC, ID_PMUSICDIR, ID_PARTDIR, ID_PNOTE,
 };
 #define WM_JOB_STATUS (WM_APP + 1) /* wParam: 0 game status, 1 build status, 2 online text; lParam: malloc'd text */
 #define WM_JOB_PROGRESS (WM_APP + 2) /* wParam: 0..100, or (WPARAM)-1 for "busy, no percentage" */
@@ -93,6 +100,7 @@ enum {
 #define WM_UPDATES_CHECKED (WM_APP + 4) /* lParam: malloc'd wchar_t[NGAMES][64], each game's newest version or "" */
 #define TIMER_BUILD 1
 #define TIMER_UPDATES 2
+#define TIMER_CLOCK 3
 #define UPDATE_EVERY_MS (6u * 60u * 60u * 1000u)
 #define UPDATE_RETRY_MS (2u * 60u * 1000u) /* a game was open when its update was due */
 
@@ -611,7 +619,7 @@ static BOOL ensure_relay_exe(wchar_t* exe) {
     server_dir(dir);
     CreateDirectoryW(dir, NULL);
     path_join(exe, dir, L"wsr_relay.exe");
-    for (int i = NGAMES - 1; i >= 0; i--) { /* newest recomp first */
+    for (int i = 0; i < NGAMES; i++) { /* every recomp ships the same relay */
         wchar_t src[MAX_PATH];
         if (game_file(i, L"relay\\wsr_relay.exe", src)) {
             if (!file_exists(exe)) CopyFileW(src, exe, FALSE);
@@ -1069,6 +1077,31 @@ static DWORD WINAPI remove_server_job(LPVOID arg) {
 }
 
 #include "look.c" /* the home screen, the tiles, and menu music */
+static BOOL pick_file(const wchar_t* filter, wchar_t* out);
+static BOOL pick_folder(wchar_t* out);
+#include "modhub.c" /* mods, and playing in Dolphin */
+
+static void go_back(void) { go_page(g_page == PAGE_MODS ? g_mods_game : PAGE_HOME); }
+
+/* Play: the game's own launcher, or Dolphin when the game's Mods page says so. */
+static void play_game(int i) {
+    if (dolphin_mode(i)) {
+        wchar_t* why = play_with_dolphin(i);
+        if (why) {
+            MessageBoxW(g_wnd, why, L"Recomp Hub", MB_ICONWARNING);
+            free(why);
+            return;
+        }
+        SetWindowTextW(ctl(ID_MSTATUS), L"Dolphin is running. Your save comes back to the recomp when it closes.");
+    } else {
+        wchar_t d[MAX_PATH], exe[MAX_PATH];
+        game_dir(i, d);
+        path_join(exe, d, L"Launcher.exe");
+        ShellExecuteW(g_wnd, L"open", exe, NULL, d, SW_SHOWNORMAL);
+    }
+    g_music_away = TRUE; /* quiet while the game plays; back on when the hub is used again */
+    music_pause();
+}
 
 /* ================= the window ================= */
 static HWND add(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HFONT font) {
@@ -1079,6 +1112,9 @@ static HWND add(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int
 static const int GAME_IDS[] = {ID_TITLE, ID_BLURB, ID_G1, ID_G2, ID_G3, ID_GETSTATUS, ID_DOWNLOAD, ID_EXISTING, ID_DLPROG,
                                ID_ROMLBL, ID_ROM, ID_ROMBROWSE, ID_TOOLLBL, ID_TOOL, ID_TOOLBROWSE, ID_BUILD, ID_BUILDSTATUS,
                                ID_BUILDDETAIL, ID_BUILDPROG, ID_PLAY, ID_OPENDIR, ID_PLAYNOTE, ID_UNINSTALL};
+static const int MODS_IDS[] = {ID_MTITLE, ID_MBLURB, ID_MLIST, ID_MADDFILE, ID_MADDDIR, ID_MREMOVE, ID_MOPEN, ID_MDOLPHIN,
+                               ID_MDOLPHINNOTE, ID_MPLAY, ID_MSTATUS};
+static const int OPTION_IDS[] = {ID_PTITLE, ID_PLOOKWII, ID_PLOOKCLASSIC, ID_PAUTO, ID_PMUSIC, ID_PMUSICDIR, ID_PARTDIR, ID_PNOTE};
 static const int ONLINE_IDS[] = {ID_OTITLE, ID_OBLURB, ID_OG1, ID_HOST, ID_STOP, ID_COPY, ID_OSTATUS, ID_AUTOSTART,
                                  ID_OG2, ID_JOINLBL, ID_JOIN, ID_USEJOIN, ID_JOINNOTE, ID_UNSERVER};
 
@@ -1108,6 +1144,38 @@ static void create_controls(void) {
     add(L"BUTTON", L"Play", WS_TABSTOP | BS_DEFPUSHBUTTON, X + 16, 452, 190, 40, ID_PLAY, g_font_big);
     add(L"BUTTON", L"Open folder", WS_TABSTOP, X + 216, 452, 120, 40, ID_OPENDIR, NULL);
     add(L"STATIC", L"Play opens the game's own launcher: graphics, controllers, Mii Maker and online rooms.", 0, X + 348, 450, W - 362, 48, ID_PLAYNOTE, g_font_small);
+    add(L"BUTTON", L"Mods...", WS_TABSTOP, SIDE_X + 26, 352, SIDE_W - 52, 34, ID_MODS, NULL); /* under the tile, left of the card */
+    /* a game's mods */
+    add(L"STATIC", L"", 0, X, 16, W, 36, ID_MTITLE, g_font_big);
+    add(L"STATIC", L"", 0, X, 54, W, 20, ID_MBLURB, NULL);
+    {
+        HWND lv = add(WC_LISTVIEWW, L"", WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, X + 16, 110, W - 32, 170, ID_MLIST, NULL);
+        ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        static const struct { const wchar_t* t; int w; } cols[] = {{L"Mod", 160}, {L"What's in it", 206}, {L"Plays in", 168}};
+        for (int k = 0; k < 3; k++) {
+            LVCOLUMNW c = {LVCF_TEXT | LVCF_WIDTH};
+            c.pszText = (wchar_t*)cols[k].t;
+            c.cx = S(cols[k].w);
+            ListView_InsertColumn(lv, k, &c);
+        }
+    }
+    add(L"BUTTON", L"Add a mod (.zip or codes)...", WS_TABSTOP, X + 16, 288, 196, 30, ID_MADDFILE, NULL);
+    add(L"BUTTON", L"Add a folder...", WS_TABSTOP, X + 220, 288, 116, 30, ID_MADDDIR, NULL);
+    add(L"BUTTON", L"Remove", WS_TABSTOP, X + 344, 288, 80, 30, ID_MREMOVE, NULL);
+    add(L"BUTTON", L"Open mods folder", WS_TABSTOP, X + 432, 288, W - 448, 30, ID_MOPEN, NULL);
+    add(L"BUTTON", L"Play this game in Dolphin, with these mods and your save", WS_TABSTOP | BS_AUTOCHECKBOX, X + 16, 368, W - 32, 22, ID_MDOLPHIN, NULL);
+    add(L"STATIC", L"", 0, X + 16, 394, W - 32, 52, ID_MDOLPHINNOTE, g_font_small);
+    add(L"BUTTON", L"Play", WS_TABSTOP | BS_DEFPUSHBUTTON, X + 16, 452, 190, 40, ID_MPLAY, g_font_big);
+    add(L"STATIC", L"", 0, X + 220, 452, W - 236, 44, ID_MSTATUS, g_font_small);
+    /* options */
+    add(L"STATIC", L"Options", 0, X, 16, W, 36, ID_PTITLE, g_font_big);
+    add(L"BUTTON", L"Wii Menu: the games as channels, with the time and date below", WS_TABSTOP | BS_AUTORADIOBUTTON | WS_GROUP, X + 16, 112, W - 32, 24, ID_PLOOKWII, NULL);
+    add(L"BUTTON", L"Classic: big tiles, three to a page", WS_TABSTOP | BS_AUTORADIOBUTTON, X + 16, 140, W - 32, 24, ID_PLOOKCLASSIC, NULL);
+    add(L"BUTTON", L"Keep games up to date: each newest release from GitHub, built from your disc", WS_TABSTOP | BS_AUTOCHECKBOX | WS_GROUP, X + 16, 222, W - 32, 24, ID_PAUTO, NULL);
+    add(L"BUTTON", L"Menu music (songs from the Music folder)", WS_TABSTOP | BS_AUTOCHECKBOX, X + 16, 310, W - 32, 24, ID_PMUSIC, NULL);
+    add(L"BUTTON", L"Open the Music folder", WS_TABSTOP, X + 16, 342, 190, 30, ID_PMUSICDIR, NULL);
+    add(L"BUTTON", L"Open the Tile art folder", WS_TABSTOP, X + 16, 430, 190, 30, ID_PARTDIR, NULL);
+    add(L"STATIC", L"Pictures there show on the games' tiles and channels.", 0, X + 216, 436, W - 232, 24, ID_PNOTE, g_font_small);
     /* the online page */
     add(L"STATIC", L"Play online", 0, X, 16, W, 36, ID_OTITLE, g_font_big);
     add(L"STATIC", L"Online play goes through a small relay server (one works for all four games). One person runs it; "
@@ -1150,6 +1218,40 @@ static void refresh_page(void) {
     BOOL busy = g_busy != 0;
     for (size_t k = 0; k < sizeof GAME_IDS / sizeof *GAME_IDS; k++) ShowWindow(ctl(GAME_IDS[k]), g_page < NGAMES ? SW_SHOW : SW_HIDE);
     for (size_t k = 0; k < sizeof ONLINE_IDS / sizeof *ONLINE_IDS; k++) ShowWindow(ctl(ONLINE_IDS[k]), g_page == PAGE_ONLINE ? SW_SHOW : SW_HIDE);
+    for (size_t k = 0; k < sizeof MODS_IDS / sizeof *MODS_IDS; k++) ShowWindow(ctl(MODS_IDS[k]), g_page == PAGE_MODS ? SW_SHOW : SW_HIDE);
+    for (size_t k = 0; k < sizeof OPTION_IDS / sizeof *OPTION_IDS; k++) ShowWindow(ctl(OPTION_IDS[k]), g_page == PAGE_OPTIONS ? SW_SHOW : SW_HIDE);
+    ShowWindow(ctl(ID_MODS), g_page < NGAMES && game_state(g_page) != NOT_INSTALLED ? SW_SHOW : SW_HIDE);
+    if (g_page < NGAMES) {
+        int on = 0;
+        wchar_t md[MAX_PATH], pattern[MAX_PATH], label[64];
+        mods_dir(g_page, md);
+        path_join(pattern, md, L"*");
+        WIN32_FIND_DATAW f;
+        HANDLE h = FindFirstFileW(pattern, &f);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || f.cFileName[0] == L'.') continue;
+                wchar_t off[MAX_PATH], dir[MAX_PATH];
+                path_join(dir, md, f.cFileName);
+                path_join(off, dir, L"disabled");
+                on += !file_exists(off);
+            } while (FindNextFileW(h, &f));
+            FindClose(h);
+        }
+        if (on) _snwprintf(label, 64, L"Mods (%d on)%s", on, dolphin_mode(g_page) ? L", Dolphin" : L"");
+        else _snwprintf(label, 64, L"Mods...");
+        SetWindowTextW(ctl(ID_MODS), label);
+    }
+    if (g_page == PAGE_MODS) {
+        fill_mod_list();
+        mods_page_text();
+    }
+    if (g_page == PAGE_OPTIONS) {
+        SendMessageW(ctl(ID_PLOOKWII), BM_SETCHECK, look_wii() ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(ctl(ID_PLOOKCLASSIC), BM_SETCHECK, look_wii() ? BST_UNCHECKED : BST_CHECKED, 0);
+        SendMessageW(ctl(ID_PAUTO), BM_SETCHECK, auto_update_on() ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(ctl(ID_PMUSIC), BM_SETCHECK, music_on() ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
     if (g_page < NGAMES) {
         int i = g_page, st = game_state(i);
         BOOL mine = g_job_game == i; /* this page's game is the one working */
@@ -1388,9 +1490,67 @@ static void on_command(int id) {
         go_page(id - ID_NAV);
         return;
     }
-    if (id == IDCANCEL) { /* Esc: back to the home screen */
-        if (g_page != PAGE_HOME) go_page(PAGE_HOME);
+    if (id == IDCANCEL) { /* Esc: back (from a game's mods to the game, otherwise home) */
+        if (g_page != PAGE_HOME) go_back();
         return;
+    }
+    switch (id) { /* the Mods and Options pages */
+    case ID_MODS:
+        if (g_page < NGAMES) {
+            open_mods(g_page);
+            go_page(PAGE_MODS);
+        }
+        return;
+    case ID_MADDFILE: add_mod_file(); return;
+    case ID_MADDDIR: add_mod_folder(); return;
+    case ID_MREMOVE: remove_selected_mod(); return;
+    case ID_MOPEN: {
+        wchar_t md[MAX_PATH];
+        mods_dir(g_mods_game, md);
+        CreateDirectoryW(md, NULL);
+        ShellExecuteW(g_wnd, NULL, md, NULL, NULL, SW_SHOWNORMAL);
+        return;
+    }
+    case ID_MDOLPHIN: {
+        char key[64];
+        hub_key(key, "dolphin", g_mods_game);
+        hub_set(key, SendMessageW(ctl(ID_MDOLPHIN), BM_GETCHECK, 0, 0) == BST_CHECKED ? L"1" : NULL);
+        mods_page_text();
+        return;
+    }
+    case ID_MPLAY:
+        play_game(g_mods_game);
+        return;
+    case ID_PLOOKWII:
+    case ID_PLOOKCLASSIC:
+        hub_set("look", id == ID_PLOOKWII ? NULL : L"classic");
+        return;
+    case ID_PAUTO: {
+        BOOL on = SendMessageW(ctl(ID_PAUTO), BM_GETCHECK, 0, 0) == BST_CHECKED;
+        hub_set("auto_update", on ? L"1" : L"0");
+        if (on) check_updates();
+        return;
+    }
+    case ID_PMUSIC:
+        if (SendMessageW(ctl(ID_PMUSIC), BM_GETCHECK, 0, 0) == BST_CHECKED) { hub_set("music", L"1"); music_resume(); }
+        else { hub_set("music", L"0"); music_pause(); }
+        return;
+    case ID_PMUSICDIR: {
+        wchar_t d[MAX_PATH];
+        ensure_music_folder();
+        music_dir(d);
+        ShellExecuteW(g_wnd, NULL, d, NULL, NULL, SW_SHOWNORMAL);
+        return;
+    }
+    case ID_PARTDIR: {
+        wchar_t d[MAX_PATH];
+        ensure_art_folder();
+        art_dir(d);
+        ShellExecuteW(g_wnd, NULL, d, NULL, NULL, SW_SHOWNORMAL);
+        return;
+    }
+    default:
+        break;
     }
     int i = g_page;
     char key[64];
@@ -1466,11 +1626,12 @@ static void on_command(int id) {
         wchar_t d[MAX_PATH], exe[MAX_PATH];
         game_dir(i, d);
         path_join(exe, d, L"Launcher.exe");
-        if (id == ID_PLAY) { /* quiet while the game plays; back on when the hub is used again */
-            g_music_away = TRUE;
-            music_pause();
+        if (id == ID_PLAY) {
+            play_game(i);
+            break;
         }
-        ShellExecuteW(g_wnd, L"open", id == ID_PLAY ? exe : d, NULL, d, SW_SHOWNORMAL);
+        ShellExecuteW(g_wnd, L"open", d, NULL, d, SW_SHOWNORMAL);
+        (void)exe;
         break;
     }
     case ID_UNINSTALL: {
@@ -1572,6 +1733,11 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         ensure_art_folder();
         load_tile_pictures();
         fetch_covers(); /* box art for games without a picture, in the background */
+        { /* the page of tiles last shown */
+            wchar_t v[8];
+            hub_get("home_page", v, 8);
+            g_home_page = v[0] >= L'0' && v[0] - L'0' < HOME_PAGES ? v[0] - L'0' : 0;
+        }
         start_intro(.55, .09); /* the tiles drop in */
         layout_hits();
         if (music_on()) music_next();
@@ -1579,7 +1745,24 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         refresh_page();
         check_updates();
         SetTimer(w, TIMER_UPDATES, UPDATE_EVERY_MS, NULL);
+        SetTimer(w, TIMER_CLOCK, 10000, NULL); /* the Wii look's clock */
         return 0;
+    case WM_NOTIFY: { /* a mod's tick box */
+        NMHDR* n = (NMHDR*)lp;
+        if (n->idFrom == ID_MLIST && n->code == LVN_ITEMCHANGED && !g_filling_mods) {
+            NMLISTVIEW* v = (NMLISTVIEW*)lp;
+            if ((v->uChanged & LVIF_STATE) && ((v->uNewState ^ v->uOldState) & LVIS_STATEIMAGEMASK) && v->iItem >= 0)
+                set_mod_on(v->iItem, ListView_GetCheckState(n->hwndFrom, v->iItem));
+        }
+        return 0;
+    }
+    case WM_DOLPHIN_DONE: {
+        wchar_t* text = (wchar_t*)lp;
+        SetWindowTextW(ctl(ID_MSTATUS), text);
+        free(text);
+        refresh_nav();
+        return 0;
+    }
     case WM_COMMAND:
         if (HIWORD(wp) == BN_CLICKED) on_command(LOWORD(wp));
         return 0;
@@ -1618,8 +1801,11 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         redraw();
         return 0;
     }
+    case WM_MOUSEWHEEL: /* the wheel turns the home screen's pages */
+        if (g_page == PAGE_HOME && g_launch < 0 && !look_wii()) show_home_page(g_home_page + (GET_WHEEL_DELTA_WPARAM(wp) < 0 ? 1 : -1), TRUE);
+        return 0;
     case WM_XBUTTONUP: /* the mouse's back button */
-        if (HIWORD(wp) == XBUTTON1 && g_page != PAGE_HOME) go_page(PAGE_HOME);
+        if (HIWORD(wp) == XBUTTON1 && g_page != PAGE_HOME) go_back();
         return TRUE;
     case WM_SETCURSOR:
         if ((HWND)wp == w && LOWORD(lp) == HTCLIENT && g_hover >= 0) {
@@ -1678,6 +1864,12 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == TIMER_BUILD) show_build_detail();
+        if (wp == TIMER_CLOCK && g_page == PAGE_HOME && look_wii()) {
+            static int shown = -1;
+            SYSTEMTIME now;
+            GetLocalTime(&now);
+            if (now.wMinute != shown) { shown = now.wMinute; redraw(); }
+        }
         if (wp == TIMER_UPDATES) {
             SetTimer(w, TIMER_UPDATES, UPDATE_EVERY_MS, NULL); /* back to the usual pace after a retry */
             check_updates();
@@ -1743,9 +1935,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     *wcsrchr(g_dir, L'\\') = 0;
     path_join(g_ini, g_dir, L"RecompHub.ini");
     if (cmd && wcsstr(cmd, L"--server")) return start_relay() ? 0 : 1;
+    if (cmd && wcsstr(cmd, L"--test-dolphin-setup")) { /* <repo>: sets Dolphin up for that game, writes the command, starts nothing */
+        const wchar_t* repo = wcsstr(cmd, L"--test-dolphin-setup") + 21;
+        for (int i = 0; i < NGAMES; i++)
+            if (!_wcsnicmp(repo, GAMES[i].repo, wcslen(GAMES[i].repo))) {
+                g_dolphin_dry_run = TRUE;
+                wchar_t* why = play_with_dolphin(i);
+                if (why) { MessageBoxW(NULL, why, L"Recomp Hub", MB_OK); free(why); return 1; }
+                return 0;
+            }
+        return 2;
+    }
 
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS};
+    INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES};
     InitCommonControlsEx(&icc);
     HDC screen = GetDC(NULL);
     g_dpi = GetDeviceCaps(screen, LOGPIXELSY);

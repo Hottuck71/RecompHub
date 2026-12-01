@@ -453,7 +453,7 @@ static Col sample(const uint32_t* px, int w, int h, float u, float v) {
 static Col tile_pixel(int who, float u, float v, float aspect, float pix) {
     Col k;
     if (who >= 0 && g_pic[who].px) k = picture_at(&g_pic[who], u, v, aspect, 1.f / pix);
-    else k = art_at(who >= 0 ? game_art(who) : ART_ONLINE, u, v, aspect, pix);
+    else k = art_at(who >= 0 ? game_art(who) : who == -2 ? ART_OTHER : ART_ONLINE, u, v, aspect, pix);
     float gx = (u - .5f) / .98f, gy = (v + .62f) / 1.08f;
     return mixc(k, WHITE, (who >= 0 && g_pic[who].px ? .13f : .2f) * (1.f - smooth(.96f, 1.0f, sqrtf(gx * gx + gy * gy))));
 }
@@ -724,7 +724,16 @@ static void play_click(void) {
 
 /* ================= the screens ================= */
 /* g_page: a game (0..NGAMES-1), PAGE_ONLINE, or PAGE_HOME, the "Which game would you like to play?" screen. */
-enum { HIT_ONLINE = NGAMES, HIT_BACK = 50, HIT_MUSIC, HIT_MUSICDIR, HIT_AUTOUPDATE, HIT_ARTDIR };
+enum { HIT_ONLINE = NGAMES, HIT_BACK = 50, HIT_MUSIC, HIT_MUSICDIR, HIT_AUTOUPDATE, HIT_ARTDIR, HIT_OPTIONS, HIT_PREV, HIT_NEXT, HIT_DOT0 };
+/* The home screen's look: the Wii Menu's channels (the default), or the classic big tiles. */
+static BOOL look_wii(void) {
+    wchar_t v[16] = L"";
+    hub_get("look", v, 16);
+    return wcscmp(v, L"classic") != 0;
+}
+static void go_back(void); /* hub.c: from a game's mods to the game, otherwise home */
+static int g_mods_game; /* the game whose Mods page is open (modhub.c) */
+static int g_home_page; /* which page of tiles the home screen shows */
 typedef struct { int x, y, w, h, id; } Hit; /* in pixels */
 static Hit g_hits[16];
 static int g_nhits, g_hover = -1, g_sel = -1, g_pressed = -1, g_last_tile = 0;
@@ -758,22 +767,59 @@ static void redraw(void) {
 #define SIDE_Y 84
 #define SIDE_W 232
 #define SIDE_H 170
+#define ARROW_W 44
+#define ARROW_H 64
+#define DOTS_Y 340
 static int tile_w(void) {
-    int w = (CLIENT_W - 56 - (NGAMES - 1) * TILE_GAP) / NGAMES;
-    return w > 256 ? 256 : w;
+    int w = (CLIENT_W - 2 * (ARROW_W + 24) - (PER_PAGE - 1) * TILE_GAP) / PER_PAGE;
+    return w > 240 ? 240 : w;
 }
 static int tile_h(void) { return tile_w() * 72 / 100; }
+static int page_of(int game) { return game / PER_PAGE; }
+static BOOL on_page(int game) { return game >= 0 && game < NGAMES && page_of(game) == g_home_page; }
+/* Where game i's tile sits on its page: the page's tiles side by side, centred (a page of one has it in the middle). */
 static int tile_x(int i) {
-    int tw = tile_w(), total = NGAMES * tw + (NGAMES - 1) * TILE_GAP;
-    return (CLIENT_W - total) / 2 + i * (tw + TILE_GAP);
+    int first = page_of(i) * PER_PAGE, n = NGAMES - first < PER_PAGE ? NGAMES - first : PER_PAGE;
+    int tw = tile_w(), total = n * tw + (n - 1) * TILE_GAP;
+    return (CLIENT_W - total) / 2 + (i - first) * (tw + TILE_GAP);
 }
+static int arrow_y(void) { return TILE_Y + tile_h() / 2 - ARROW_H / 2; }
+static int dot_x(int page) { return CLIENT_W / 2 - (HOME_PAGES * 22 - 8) / 2 + page * 22; }
+/* ---- the Wii Menu look: a 4 x 3 grid of channels, then the bar with the clock ---- */
+#define CH_COLS 4
+#define CH_ROWS 3
+#define CH_W 192
+#define CH_H 112
+#define CH_GAP 12
+#define CH_X0 ((CLIENT_W - CH_COLS * CH_W - (CH_COLS - 1) * CH_GAP) / 2)
+#define CH_Y0 22
+#define BAR_TOP 446
+#define POD_R 56
+#define POD_Y 490
+#define POD_LX 88
+#define POD_RX (CLIENT_W - 88)
+static int ch_items(void) { return NGAMES + 1; } /* the games, then Play online */
+static int ch_item_id(int k) { return k < NGAMES ? k : HIT_ONLINE; }
+static int ch_x(int k) { return CH_X0 + (k % CH_COLS) * (CH_W + CH_GAP); }
+static int ch_y(int k) { return CH_Y0 + (k / CH_COLS % CH_ROWS) * (CH_H + CH_GAP); }
+
 static void add_hit(int x, int y, int w, int h, int id) {
     if (g_nhits < 16) g_hits[g_nhits++] = (Hit){S(x), S(y), S(w), S(h), id};
 }
 static void layout_hits(void) {
     g_nhits = 0;
-    if (g_page == PAGE_HOME) {
-        for (int i = 0; i < NGAMES; i++) add_hit(tile_x(i), TILE_Y, tile_w(), tile_h() + 36, i);
+    if (g_page == PAGE_HOME && look_wii()) {
+        for (int k = 0; k < ch_items() && k < CH_COLS * CH_ROWS; k++) add_hit(ch_x(k), ch_y(k), CH_W, CH_H, ch_item_id(k));
+        add_hit(POD_LX - 40, POD_Y - 40, 80, 80, HIT_OPTIONS);
+        add_hit(POD_RX - 40, POD_Y - 40, 80, 80, HIT_MUSIC);
+    } else if (g_page == PAGE_HOME) {
+        add_hit(CLIENT_W / 2 - 60, 474, 120, 20, HIT_OPTIONS);
+        for (int i = 0; i < NGAMES; i++)
+            if (on_page(i)) add_hit(tile_x(i), TILE_Y, tile_w(), tile_h() + 36, i);
+        if (g_home_page > 0) add_hit(14, arrow_y(), ARROW_W, ARROW_H, HIT_PREV);
+        if (g_home_page < HOME_PAGES - 1) add_hit(CLIENT_W - 14 - ARROW_W, arrow_y(), ARROW_W, ARROW_H, HIT_NEXT);
+        if (HOME_PAGES > 1)
+            for (int p = 0; p < HOME_PAGES; p++) add_hit(dot_x(p) - 4, DOTS_Y - 6, 22, 24, HIT_DOT0 + p);
         add_hit((CLIENT_W - ONLINE_W) / 2, ONLINE_Y, ONLINE_W, ONLINE_H, HIT_ONLINE);
         add_hit(22, 484, 250, 26, HIT_AUTOUPDATE);
         add_hit(816, 474, 40, 40, HIT_MUSIC);
@@ -814,7 +860,11 @@ static float ease_out_back(float x) { x = clampf(x, 0, 1) - 1.f; return 1.f + 2.
 static float tile_scale_target(int i) {
     return 1.f + (g_sel == i ? .06f : 0.f) - (g_pressed == i && g_hover == i ? .05f : 0.f);
 }
-static float intro_at(int i, double t) { return (float)((t - g_intro_t0 - i * g_intro_gap) / g_intro_len); }
+/* Tiles drop in left to right across their page, then the Play online button. */
+static float intro_at(int i, double t) {
+    int k = i < NGAMES ? i % PER_PAGE : PER_PAGE;
+    return (float)((t - g_intro_t0 - k * g_intro_gap) / g_intro_len);
+}
 static void start_intro(double len, double gap) {
     g_intro_len = len;
     g_intro_gap = gap;
@@ -830,7 +880,7 @@ static void set_sel(int s) {
 /* Something moving: tiles dropping in, a page sliding in, a zoom, or a size or glow still easing. */
 static BOOL anim_moving(void) {
     double t = now_s();
-    if (g_page == PAGE_HOME && intro_at(NGAMES + 1, t) < 1.f) return TRUE;
+    if (g_page == PAGE_HOME && intro_at(NGAMES, t + g_intro_gap) < 1.f) return TRUE;
     if (t - g_page_t0 < .4 || g_launch >= 0) return TRUE;
     for (int i = 0; i <= NGAMES; i++) {
         float lt = g_page == PAGE_HOME && g_sel == i ? 1.f : 0.f;
@@ -894,6 +944,12 @@ static const Section SECTIONS[] = {
     {0, 426, 86, L"3", L"Play"},
     {1, 96, 268, NULL, L"Host a server on this PC"},
     {1, 374, 118, NULL, L"Join a friend's server"},
+    {2, 84, 246, NULL, L"Your mods"},
+    {2, 340, 172, NULL, L"Dolphin"},
+    {3, 84, 92, NULL, L"Look"},
+    {3, 194, 72, NULL, L"Updates"},
+    {3, 282, 106, NULL, L"Music"},
+    {3, 402, 84, NULL, L"Tile art"},
 };
 static HFONT g_font_section;
 
@@ -921,20 +977,179 @@ static TilePose home_pose(int i, double t) {
     return p;
 }
 
+/* A channel: a rounded white frame (blue and glowing as lit goes to 1) around the game's picture, or the faint
+   stripes of an empty one, with a little gloss over the top. who: a game, -1 Play online, -3 empty. */
+static void draw_channel(Canvas* c, float x, float y, float w, float h, int who, float lit, float op) {
+    if (op <= .01f) return;
+    x = roundf(x); y = roundf(y); w = roundf(w); h = roundf(h);
+    float r = fs(14.f), frame = fs(3.f), pad = fs(14.f), cx = x + w / 2, cy = y + h / 2;
+    int iw = (int)(w - 2 * frame), ih = (int)(h - 2 * frame), ix = (int)(x + frame), iy = (int)(y + frame);
+    const uint32_t* inside = who >= 0 ? tile_inside(who, iw, ih) : NULL;
+    Col edge = mixc(rgb(184, 186, 190), rgb(30, 160, 238), lit);
+    float glow = lit * (.55f + .2f * sinf((float)g_anim_t * 4.5f));
+    for (int py = (int)(y - pad); py < (int)(y + h + pad); py++) {
+        if (py < 0 || py >= c->h) continue;
+        for (int px = (int)(x - pad); px < (int)(x + w + pad); px++) {
+            if (px < 0 || px >= c->w) continue;
+            float fx = px + .5f - cx, fy = py + .5f - cy, d = sd_round_box(fx, fy, w / 2, h / 2, r);
+            put(c, px, py, BLACK, op * .12f * (1.f - smooth(-fs(1.f), fs(7.f), sd_round_box(fx, fy - fs(3.f), w / 2, h / 2, r))));
+            if (glow > 0 && d > 0) put(c, px, py, rgb(40, 180, 245), op * glow * (1.f - smooth(0.f, fs(10.f), d)));
+            float cov = clampf(.5f - d, 0, 1) * op;
+            if (cov <= 0) continue;
+            float in = -d, u = (px + .5f - ix) / iw, v = (py + .5f - iy) / ih;
+            Col k;
+            if (who == -3) { /* empty: white with faint lines, as an empty channel has */
+                float line = ((py - iy) % (int)fmaxf(fs(3.f), 2.f)) == 0 ? 7.f : 0.f;
+                float l = 250.f - 10.f * v - line;
+                k = rgb(l, l, l + 1.f);
+            } else if (inside && px >= ix && py >= iy && px < ix + iw && py < iy + ih) {
+                uint32_t q = inside[(py - iy) * iw + (px - ix)];
+                k = rgb((float)((q >> 16) & 255), (float)((q >> 8) & 255), (float)(q & 255));
+            } else {
+                k = tile_pixel(who, clampf(u, 0, 1), clampf(v, 0, 1), (float)iw / ih, 1.f / ih);
+            }
+            k = mixc(k, WHITE, .16f * (1.f - smooth(0.f, .5f, v))); /* gloss */
+            Col border = mixc(edge, WHITE, clampf((in - 1.f) / frame, 0, 1) * (1.f - lit) * .6f);
+            put(c, px, py, mixc(border, k, clampf(in - frame + .5f, 0, 1)), cov);
+        }
+    }
+}
+
+/* The bar along the bottom: a pale panel whose top rises into a round pod at each end, as the Wii Menu's does. */
+static float bar_sd(float px, float py) {
+    float flat = fs(BAR_TOP) - py;
+    float a = hypotf(px - fs(POD_LX), py - fs(POD_Y)) - fs(POD_R), b = hypotf(px - fs(POD_RX), py - fs(POD_Y)) - fs(POD_R);
+    return fminf(flat, fminf(a, b));
+}
+static void draw_bar(Canvas* c) {
+    int y0 = (int)fs(POD_Y - POD_R - 12);
+    for (int py = y0; py < c->h; py++)
+        for (int px = 0; px < c->w; px++) {
+            float d = bar_sd(px + .5f, py + .5f);
+            if (d > 0) { put(c, px, py, BLACK, .10f * (1.f - smooth(0.f, fs(8.f), d))); continue; }
+            float v = (py - fs(BAR_TOP - 20)) / (c->h - fs(BAR_TOP - 20));
+            Col k = mixc(rgb(244, 246, 248), rgb(214, 220, 226), v);
+            k = mixc(rgb(150, 182, 206), k, clampf(-d - fs(2.f) + .5f, 0, 1)); /* the blue-grey edge */
+            k = mixc(k, WHITE, .5f * clampf(1.f - (-d - fs(2.f)) / fs(4.f), 0, 1) * (-d > fs(2.f))); /* light under it */
+            put(c, px, py, k, clampf(.5f - d, 0, 1));
+        }
+}
+static void draw_pod_button(Canvas* c, int cx, int cy, BOOL hot) {
+    draw_shape(c, fs(cx - 38), fs(cy - 38), fs(76), fs(76), fs(38), WHITE, rgb(226, 228, 232), hot ? rgb(30, 160, 238) : rgb(160, 170, 180),
+               fs(hot ? 3.f : 2.f), .14f);
+}
+
+static void render_channels(HDC dc, Canvas* c, double t) {
+    int n = ch_items();
+    /* the slots: the picked one last, on top as it grows */
+    int order[CH_COLS * CH_ROWS], no = 0, sel_k = -1;
+    for (int k = 0; k < CH_COLS * CH_ROWS; k++) {
+        int id = k < n ? ch_item_id(k) : -1;
+        if (id >= 0 && (id == g_sel || id == g_launch)) { sel_k = k; continue; }
+        order[no++] = k;
+    }
+    if (sel_k >= 0) order[no++] = sel_k;
+    for (int q = 0; q < no; q++) {
+        int k = order[q], id = k < n ? ch_item_id(k) : -1;
+        float in = (float)((t - g_intro_t0 - k * .03) / g_intro_len), op = smooth(0.f, .5f, in);
+        float s = (.94f + .06f * ease_out_back(in)) * (id >= 0 ? g_ta[id].scale : 1.f);
+        if (g_launch == id && id >= 0) {
+            float l = (float)((t - g_launch_t0) / .2);
+            s *= 1.f + .18f * ease_out_cubic(l);
+            op *= 1.f - .5f * clampf(l, 0, 1);
+        }
+        float w = fs(CH_W) * s, h = fs(CH_H) * s, x = fs(ch_x(k) + CH_W / 2.f) - w / 2, y = fs(ch_y(k) + CH_H / 2.f) - h / 2;
+        int who = id < 0 ? -3 : id == HIT_ONLINE ? -1 : id;
+        draw_channel(c, x, y, w, h, who, id >= 0 ? g_ta[id].lit : 0.f, op);
+        if (op > .6f && id >= 0 && (who < 0 || !g_pic[who].px)) {
+            GdiFlush();
+            if (who == -1) {
+                text_in(dc, L"Play online", (int)x + S(2), (int)(y + h / 2) - S(22) + S(2), (int)w, S(30), g_font_pill, art_shadow(ART_ONLINE), DT_CENTER | DT_SINGLELINE);
+                text_in(dc, L"Play online", (int)x, (int)(y + h / 2) - S(22), (int)w, S(30), g_font_pill, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
+                text_in(dc, g_note[NGAMES], (int)x, (int)(y + h / 2) + S(8), (int)w, S(18), g_font_small, RGB(226, 255, 240), DT_CENTER | DT_SINGLELINE);
+            } else {
+                tile_title(dc, GAMES[who].title, (int)(x + w * .08f), (int)(y + h * .1f), (int)(w * .84f), (int)(h * .8f), (int)(S(26) * s), art_shadow(game_art(who)));
+            }
+            GdiFlush();
+        }
+    }
+    draw_bar(c);
+    BOOL mon = music_on();
+    draw_pod_button(c, POD_LX, POD_Y, g_hover == HIT_OPTIONS);
+    draw_pod_button(c, POD_RX, POD_Y, g_hover == HIT_MUSIC);
+    /* the Options button's mark: four little squares, the hub's channels */
+    for (int k = 0; k < 4; k++)
+        draw_shape(c, fs(POD_LX - 15 + (k % 2) * 16), fs(POD_Y - 15 + (k / 2) * 16), fs(13), fs(13), fs(3.5f),
+                   g_hover == HIT_OPTIONS ? rgb(40, 160, 236) : rgb(120, 128, 138), g_hover == HIT_OPTIONS ? rgb(20, 130, 210) : rgb(96, 104, 114),
+                   rgb(0, 0, 0), 0, 0);
+    GdiFlush();
+    text_in(dc, L"\x266A", S(POD_RX - 38), S(POD_Y - 38) - S(1), S(76), S(76), g_font_sym, mon && g_nsongs ? RGB(70, 76, 84) : RGB(160, 164, 170),
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    GdiFlush();
+    if (!mon || !g_nsongs) fill_capsule(c, fs(POD_RX - 11), fs(POD_Y - 11), fs(POD_RX + 11), fs(POD_Y + 11), fs(1.8f), rgb(196, 56, 56));
+    /* the time and date, in the middle of the bar */
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    static const wchar_t* days[] = {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"};
+    wchar_t clock[32], date[32];
+    _snwprintf(clock, 32, L"%d:%02d %s", now.wHour % 12 ? now.wHour % 12 : 12, now.wMinute, now.wHour < 12 ? L"AM" : L"PM");
+    _snwprintf(date, 32, L"%s %d/%d", days[now.wDayOfWeek % 7], now.wMonth, now.wDay);
+    static HFONT clock_font, date_font;
+    if (!clock_font) {
+        clock_font = CreateFontW(-S(40), 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI Light");
+        date_font = CreateFontW(-S(21), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    }
+    text_in(dc, clock, 0, S(450) + S(1), c->w, S(48), clock_font, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
+    text_in(dc, clock, 0, S(450), c->w, S(48), clock_font, RGB(128, 132, 138), DT_CENTER | DT_SINGLELINE);
+    text_in(dc, date, 0, S(496), c->w, S(26), date_font, RGB(118, 124, 132), DT_CENTER | DT_SINGLELINE);
+    /* the picked channel's name and how it stands, just above the bar */
+    if (g_sel >= 0 && g_sel <= NGAMES) {
+        wchar_t cap[300];
+        _snwprintf(cap, 300, L"%s  \x00B7  %s", g_sel < NGAMES ? GAMES[g_sel].title : L"Play online", g_note[g_sel]);
+        text_in(dc, cap, 0, S(CH_Y0 + CH_ROWS * (CH_H + CH_GAP) + 2), c->w, S(24), g_font, g_sel < NGAMES && g_note_hot[g_sel] ? RGB(0, 103, 192) : RGB(80, 86, 94),
+                DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+}
+
+/* The home screen's page turns: a round-ended arrow button each side while there's a page that way, and a dot per
+   page under the tiles, the one showing filled. */
+static void draw_page_turns(Canvas* c) {
+    if (HOME_PAGES < 2) return;
+    for (int side = 0; side < 2; side++) {
+        int hit = side ? HIT_NEXT : HIT_PREV;
+        if (side ? g_home_page >= HOME_PAGES - 1 : g_home_page <= 0) continue;
+        float x = (float)(side ? CLIENT_W - 14 - ARROW_W : 14), y = (float)arrow_y(), sink = g_pressed == hit && g_hover == hit ? 2.f : 0.f;
+        BOOL hot = g_hover == hit;
+        draw_shape(c, fs(x), fs(y + sink), fs(ARROW_W), fs(ARROW_H), fs(ARROW_W / 2), WHITE, rgb(226, 226, 226),
+                   hot ? rgb(28, 160, 232) : rgb(120, 120, 120), fs(2), .2f);
+        float cx = x + ARROW_W / 2.f, cy = y + ARROW_H / 2.f + sink, d = side ? 1.f : -1.f;
+        Col k = hot ? rgb(20, 130, 210) : rgb(78, 78, 78);
+        fill_triangle(c, fs(cx + 7 * d), fs(cy), fs(cx - 6 * d), fs(cy - 11), fs(cx - 6 * d), fs(cy + 11), k);
+    }
+    for (int p = 0; p < HOME_PAGES; p++) {
+        BOOL now = p == g_home_page, hot = g_hover == HIT_DOT0 + p;
+        draw_shape(c, fs(dot_x(p)), fs(DOTS_Y), fs(14), fs(14), fs(7), now ? rgb(40, 150, 230) : WHITE, now ? rgb(0, 106, 198) : rgb(230, 230, 230),
+                   hot ? rgb(28, 160, 232) : now ? rgb(0, 96, 180) : rgb(150, 150, 150), fs(1.5f), 0);
+    }
+}
+
 static void render(HDC dc, Canvas* c) {
     const COLORREF BLUE = RGB(0, 103, 192);
     double t = now_s();
     if (g_bg) memcpy(c->px, g_bg, (size_t)c->w * c->h * 4);
     else draw_stripes(c);
     SetBkMode(dc, TRANSPARENT);
-    if (g_page == PAGE_HOME) {
+    if (g_page == PAGE_HOME && look_wii()) {
+        render_channels(dc, c, t);
+    } else if (g_page == PAGE_HOME) {
         BOOL au = auto_update_on(), mon = music_on();
         /* the picked tile last, so it's on top as it grows */
         int order[NGAMES + 1], n = 0;
-        for (int i = 0; i <= NGAMES; i++) if (i != g_sel && i != g_launch) order[n++] = i;
+        for (int i = 0; i <= NGAMES; i++) if (i != g_sel && i != g_launch && (i == NGAMES || on_page(i))) order[n++] = i;
         if (g_sel >= 0 && g_sel != g_launch) order[n++] = g_sel;
         if (g_launch >= 0) order[n++] = g_launch;
         TilePose pose[NGAMES + 1];
+        memset(pose, 0, sizeof pose);
         for (int k = 0; k < n; k++) {
             int i = order[k];
             pose[i] = home_pose(i, t);
@@ -957,6 +1172,7 @@ static void render(HDC dc, Canvas* c) {
                 GdiFlush();
             }
         }
+        draw_page_turns(c);
         /* "Keep games up to date": a rounded check box */
         draw_shape(c, fs(24), fs(487), fs(20), fs(20), fs(5), au ? rgb(30, 144, 230) : WHITE, au ? rgb(0, 104, 196) : rgb(236, 236, 236),
                    g_hover == HIT_AUTOUPDATE ? rgb(28, 160, 232) : rgb(130, 130, 130), fs(1.5f), 0);
@@ -970,11 +1186,12 @@ static void render(HDC dc, Canvas* c) {
         text_in(dc, L"Which game would you like to play?", S(1), S(26) + S(1), c->w, S(48), g_font_heading, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
         text_in(dc, L"Which game would you like to play?", 0, S(26), c->w, S(48), g_font_heading, RGB(84, 84, 84), DT_CENTER | DT_SINGLELINE);
         for (int i = 0; i < NGAMES; i++)
-            if (pose[i].text)
+            if (on_page(i) && pose[i].text)
                 text_in(dc, g_note[i], S(tile_x(i) - 14), S(TILE_Y + tile_h() + 12), S(tile_w() + 28), S(22), g_font, g_note_hot[i] ? BLUE : RGB(88, 88, 88),
                         DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         text_in(dc, L"Keep games up to date", S(52), S(484), S(230), S(26), g_font, RGB(56, 56, 56), DT_VCENTER | DT_SINGLELINE);
         text_in(dc, L"Open the Tile art folder", S(CLIENT_W / 2 - 100), S(496), S(200), S(20), g_font_link, BLUE, DT_CENTER | DT_SINGLELINE);
+        text_in(dc, L"Options", S(CLIENT_W / 2 - 60), S(474), S(120), S(20), g_font_link, BLUE, DT_CENTER | DT_SINGLELINE);
         text_in(dc, g_nsongs ? (mon ? L"Music on" : L"Music off") : L"No music yet", S(560), S(474), S(246), S(22), g_font, RGB(66, 66, 66),
                 DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
         text_in(dc, L"Open the Music folder", S(560), S(496), S(246), S(20), g_font_link, BLUE, DT_RIGHT | DT_SINGLELINE);
@@ -984,13 +1201,15 @@ static void render(HDC dc, Canvas* c) {
         if (!mon || !g_nsongs) fill_capsule(c, fs(827), fs(485), fs(845), fs(503), fs(1.6f), rgb(196, 56, 56));
     } else {
         BOOL hb = g_hover == HIT_BACK;
-        int who = g_page < NGAMES ? g_page : -1, art = g_page < NGAMES ? game_art(g_page) : ART_ONLINE;
+        int game = g_page < NGAMES ? g_page : g_page == PAGE_MODS ? g_mods_game : -1;
+        int who = game >= 0 ? game : g_page == PAGE_OPTIONS ? -2 : -1;
+        int art = game >= 0 ? game_art(game) : g_page == PAGE_OPTIONS ? ART_OTHER : ART_ONLINE;
         float in = ease_out_cubic((float)((t - g_page_t0) / .32)), dx = -(1.f - in) * fs(260.f); /* slides in from the left */
         draw_shape(c, fs(CARD_X), fs(8), fs(CARD_W), fs(512), fs(16), WHITE, WHITE, rgb(208, 208, 208), fs(1), .16f);
         draw_shape(c, fs(24) + dx, fs(18), fs(120), fs(44), fs(22), WHITE, rgb(224, 224, 224), hb ? rgb(28, 160, 232) : rgb(110, 110, 110), fs(2), .2f);
         fill_triangle(c, fs(44) + dx, fs(40), fs(57) + dx, fs(32), fs(57) + dx, fs(48), hb ? rgb(20, 130, 210) : rgb(78, 78, 78));
         draw_tile(c, fs(SIDE_X) + dx, fs(SIDE_Y), fs(SIDE_W), fs(SIDE_H), fs(20), who, 0.f, -2.f, 1.f);
-        int kind = g_page < NGAMES ? 0 : 1, sx = CARD_X + 14, sw = CARD_W - 28;
+        int kind = g_page < NGAMES ? 0 : g_page == PAGE_ONLINE ? 1 : g_page == PAGE_MODS ? 2 : 3, sx = CARD_X + 14, sw = CARD_W - 28;
         for (size_t n = 0; n < sizeof SECTIONS / sizeof *SECTIONS; n++) {
             const Section* q = &SECTIONS[n];
             if (q->page != kind) continue;
@@ -1007,9 +1226,11 @@ static void render(HDC dc, Canvas* c) {
         int ox = (int)dx;
         text_in(dc, L"Back", S(66) + ox, S(18), S(72), S(44), g_font_pill, hb ? RGB(20, 120, 200) : RGB(60, 60, 60), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         if (who < 0 || !g_pic[who].px)
-            tile_title(dc, who >= 0 ? GAMES[who].title : L"Play online", S(SIDE_X + 18) + ox, S(SIDE_Y + 12), S(SIDE_W - 36), S(SIDE_H - 24), S(30), art_shadow(art));
-        text_in(dc, g_note[g_page], S(12) + ox, S(SIDE_Y + SIDE_H + 14), S(248), S(64), g_font, g_note_hot[g_page] ? BLUE : RGB(76, 76, 76),
-                DT_CENTER | DT_WORDBREAK);
+            tile_title(dc, who >= 0 ? GAMES[who].title : who == -2 ? L"Options" : L"Play online", S(SIDE_X + 18) + ox, S(SIDE_Y + 12),
+                       S(SIDE_W - 36), S(SIDE_H - 24), S(30), art_shadow(art));
+        if (g_page <= PAGE_ONLINE)
+            text_in(dc, g_note[g_page], S(12) + ox, S(SIDE_Y + SIDE_H + 14), S(248), S(64), g_font, g_note_hot[g_page] ? BLUE : RGB(76, 76, 76),
+                    DT_CENTER | DT_WORDBREAK);
     }
     GdiFlush();
 }
@@ -1048,8 +1269,24 @@ static void paint_window(HDC dc) {
     DeleteDC(mem);
 }
 
+/* Shows another page of tiles: they drop in as when the hub opens, quicker. */
+static void show_home_page(int page, BOOL play) {
+    if (page < 0 || page >= HOME_PAGES || page == g_home_page) return;
+    g_home_page = page;
+    wchar_t v[8];
+    _snwprintf(v, 8, L"%d", page);
+    hub_set("home_page", v);
+    g_pressed = -1;
+    if (g_sel >= 0 && g_sel < NGAMES) set_sel(-1);
+    if (play) play_click();
+    start_intro(.34, .05);
+    layout_hits();
+    redraw();
+}
+
 static void go_page(int p) {
     BOOL from_home = g_page == PAGE_HOME;
+    if (p == PAGE_HOME && g_page >= 0 && g_page < NGAMES) g_home_page = page_of(g_page); /* back to that game's page */
     g_page = p;
     g_hover = g_pressed = -1;
     set_sel(-1);
@@ -1068,8 +1305,15 @@ static void activate(int id) {
         g_launch = id; /* the tile zooms, then anim_frame opens its page */
         g_launch_t0 = now_s();
         redraw();
+    } else if (id == HIT_PREV || id == HIT_NEXT) {
+        show_home_page(g_home_page + (id == HIT_NEXT ? 1 : -1), TRUE);
+    } else if (id >= HIT_DOT0 && id < HIT_DOT0 + HOME_PAGES) {
+        show_home_page(id - HIT_DOT0, TRUE);
+    } else if (id == HIT_OPTIONS) {
+        play_click();
+        go_page(PAGE_OPTIONS);
     } else if (id == HIT_BACK) {
-        go_page(PAGE_HOME);
+        go_back();
     } else if (id == HIT_AUTOUPDATE) {
         BOOL on = !auto_update_on();
         hub_set("auto_update", on ? L"1" : L"0");
@@ -1105,7 +1349,8 @@ static void on_mouse_move(int x, int y) {
     int h = hit_at(x, y);
     if (h == g_hover) return;
     g_hover = h;
-    if (g_page == PAGE_HOME && g_launch < 0) set_sel(h >= 0 && h <= NGAMES ? h : -1); /* the pointer picks, as on the Wii */
+    if (g_page == PAGE_HOME && g_launch < 0) /* the pointer picks, as on the Wii */
+        set_sel((look_wii() ? h >= 0 && h <= NGAMES : on_page(h) || h == HIT_ONLINE) ? h : -1);
     redraw();
 }
 static void on_mouse_leave(void) {
@@ -1118,12 +1363,40 @@ static void on_mouse_leave(void) {
 /* Arrow keys pick a tile on the home screen (Down: Play online), Enter or Space opens it. */
 static BOOL home_key(WPARAM k) {
     if (g_page != PAGE_HOME) return FALSE;
+    if (look_wii()) { /* arrows walk the channels, Enter opens one */
+        int n = ch_items(), at = -1;
+        for (int q = 0; q < n; q++)
+            if (ch_item_id(q) == g_sel) at = q;
+        if (k == VK_RETURN || k == VK_SPACE) {
+            if (g_sel >= 0) activate(g_sel);
+            return TRUE;
+        }
+        int step = k == VK_LEFT ? -1 : k == VK_RIGHT ? 1 : k == VK_UP ? -CH_COLS : k == VK_DOWN ? CH_COLS : 0;
+        if (!step) return FALSE;
+        int to = at < 0 ? 0 : at + step;
+        if (to < 0 || to >= n) to = at < 0 ? 0 : at;
+        set_sel(ch_item_id(to));
+        redraw();
+        return TRUE;
+    }
     int s = g_sel;
     switch (k) {
-    case VK_LEFT: s = s < 0 ? g_last_tile : s == HIT_ONLINE ? s : s > 0 ? s - 1 : 0; break;
-    case VK_RIGHT: s = s < 0 ? g_last_tile : s == HIT_ONLINE ? s : s < NGAMES - 1 ? s + 1 : s; break;
+    /* Left and right walk the tiles, onto the next page past the last one on this page. */
+    case VK_LEFT:
+    case VK_RIGHT: {
+        int step = k == VK_RIGHT ? 1 : -1;
+        if (s == HIT_ONLINE) return TRUE;
+        if (!on_page(s)) s = on_page(g_last_tile) ? g_last_tile : g_home_page * PER_PAGE;
+        else if (s + step >= 0 && s + step < NGAMES) s += step;
+        if (!on_page(s)) show_home_page(page_of(s), FALSE);
+        break;
+    }
+    case VK_PRIOR:
+    case VK_NEXT:
+        show_home_page(g_home_page + (k == VK_NEXT ? 1 : -1), TRUE);
+        return TRUE;
     case VK_DOWN: s = HIT_ONLINE; break;
-    case VK_UP: s = g_last_tile; break;
+    case VK_UP: s = on_page(g_last_tile) ? g_last_tile : g_home_page * PER_PAGE; break;
     case VK_RETURN:
     case VK_SPACE:
         if (s >= 0) activate(s);

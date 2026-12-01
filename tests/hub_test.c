@@ -5,9 +5,20 @@
 #undef wWinMain
 
 static int failures;
+static int G_SPORTS, G_RESORT, G_PARTY, G_MP9; /* each game's place in GAMES, which is the home screen's order */
+static int game_index(const wchar_t* repo) {
+    for (int i = 0; i < NGAMES; i++)
+        if (!wcscmp(GAMES[i].repo, repo)) return i;
+    return -1;
+}
 #define CHECK(cond, ...) do { if (cond) { wprintf(L"  ok    "); } else { wprintf(L"  FAIL  "); failures++; } wprintf(__VA_ARGS__); wprintf(L"\n"); } while (0)
 
 int wmain(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* a crash still shows how far the checks got */
+    G_SPORTS = game_index(L"SportsRecomp");
+    G_RESORT = game_index(L"ResortRecomp");
+    G_PARTY = game_index(L"PartyRecomp");
+    G_MP9 = game_index(L"Party9Recomp");
     wchar_t tmp[MAX_PATH], v[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     wcscat(tmp, L"recomphub-test");
@@ -51,28 +62,28 @@ int wmain(void) {
 
     wprintf(L"game folders\n");
     wchar_t d[MAX_PATH];
-    game_dir(2, d);
+    game_dir(G_MP9, d);
     CHECK(wcsstr(d, L"\\Games\\Party9Recomp") != NULL, L"default folder: %s", d);
-    CHECK(game_state(2) == NOT_INSTALLED, L"empty folder is not installed");
+    CHECK(game_state(G_MP9) == NOT_INSTALLED, L"empty folder is not installed");
     path_join(v, g_dir, L"Games");
     CreateDirectoryW(v, NULL);
     CreateDirectoryW(d, NULL);
     wchar_t f[MAX_PATH];
     path_join(f, d, L"Launcher.exe");
     write_file(f, "x", 1);
-    CHECK(game_state(2) == INSTALLED, L"Launcher.exe present = installed");
+    CHECK(game_state(G_MP9) == INSTALLED, L"Launcher.exe present = installed");
     path_join(f, d, L"Party9Recomp-Game.exe");
     write_file(f, "x", 1);
-    CHECK(game_state(2) == BUILT, L"*-Game.exe present = built");
+    CHECK(game_state(G_MP9) == BUILT, L"*-Game.exe present = built");
     CHECK(point_games_at(L"10.0.0.7") == 1, L"relay written to the one installed game");
     path_join(f, d, L"launcher.ini");
     ini_get(f, "relay", v, MAX_PATH);
     CHECK(!wcscmp(v, L"10.0.0.7"), L"game's launcher.ini has relay=%s", v);
-    CHECK(hub_made_folder(2), L"the hub's own Games folder counts as installed by the hub");
+    CHECK(hub_made_folder(G_MP9), L"the hub's own Games folder counts as installed by the hub");
     hub_set("dir_Party9Recomp", L"D:\\My own MP9");
-    CHECK(!hub_made_folder(2), L"a folder the player chose doesn't (Uninstall then deletes nothing)");
+    CHECK(!hub_made_folder(G_MP9), L"a folder the player chose doesn't (Uninstall then deletes nothing)");
     hub_set("dir_Party9Recomp", NULL);
-    game_dir(2, v);
+    game_dir(G_MP9, v);
     CHECK(!wcscmp(v, d), L"forgetting the folder goes back to the default");
 
     wprintf(L"updates\n");
@@ -85,19 +96,19 @@ int wmain(void) {
     CreateDirectoryW(bd, NULL);
     path_join(f, bd, L"version.txt");
     write_file(f, "\xEF\xBB\xBF" "0.1.0\r\n", 10);
-    installed_version(2, v, 64);
+    installed_version(G_MP9, v, 64);
     CHECK(!wcscmp(v, L"0.1.0"), L"installed version from builder\\version.txt: %s", v);
     path_join(f, d, L"game-build.txt");
     write_file(f, "0.1.0\nabc\nplain\n", 16);
-    CHECK(!build_outdated(2), L"a build of the installed version isn't behind");
-    wcscpy(g_latest[2], L"0.2.0");
-    CHECK(update_available(2), L"0.2.0 on GitHub is an update for 0.1.0");
+    CHECK(!build_outdated(G_MP9), L"a build of the installed version isn't behind");
+    wcscpy(g_latest[G_MP9], L"0.2.0");
+    CHECK(update_available(G_MP9), L"0.2.0 on GitHub is an update for 0.1.0");
     path_join(f, bd, L"version.txt");
     write_file(f, "0.2.0", 5);
-    CHECK(!update_available(2), L"after updating, no update is left");
-    CHECK(build_outdated(2), L"the 0.1.0 build is behind the 0.2.0 files, so it's built again");
+    CHECK(!update_available(G_MP9), L"after updating, no update is left");
+    CHECK(build_outdated(G_MP9), L"the 0.1.0 build is behind the 0.2.0 files, so it's built again");
     BuildArgs ba;
-    CHECK(!build_source(2, &ba), L"no disc to build from yet");
+    CHECK(!build_source(G_MP9, &ba), L"no disc to build from yet");
     wchar_t gd[MAX_PATH];
     _snwprintf(gd, MAX_PATH, L"%s\\game", d);
     CreateDirectoryW(gd, NULL);
@@ -107,8 +118,8 @@ int wmain(void) {
     CreateDirectoryW(gd, NULL);
     path_join(f, gd, L"main.dol");
     write_file(f, "x", 1);
-    CHECK(build_source(2, &ba) && wcsstr(ba.rom, L"\\game") && !ba.tool[0], L"the unpacked disc is built from again, no DolphinTool needed");
-    g_latest[2][0] = 0;
+    CHECK(build_source(G_MP9, &ba) && wcsstr(ba.rom, L"\\game") && !ba.tool[0], L"the unpacked disc is built from again, no DolphinTool needed");
+    g_latest[G_MP9][0] = 0;
 
     wprintf(L"unpacked release layouts\n");
     wchar_t u[MAX_PATH], sub[MAX_PATH], root[MAX_PATH];
@@ -207,33 +218,63 @@ int wmain(void) {
     g_wnd = NULL;
 
     wprintf(L"home screen\n");
-    int last = tile_x(NGAMES - 1) + tile_w();
-    CHECK(tile_x(0) >= 20 && last <= CLIENT_W - 20, L"%d tiles fit across the window (%d..%d)", NGAMES, tile_x(0), last);
+    CHECK(look_wii(), L"the Wii Menu look is the default");
     g_page = PAGE_HOME;
     layout_hits();
+    {
+        BOOL ch_ok = TRUE;
+        for (int k = 0; k < ch_items(); k++) ch_ok &= hit_at(S(ch_x(k) + CH_W / 2), S(ch_y(k) + CH_H / 2)) == ch_item_id(k);
+        CHECK(ch_ok && hit_at(S(ch_x(ch_items()) + CH_W / 2), S(ch_y(ch_items()) + CH_H / 2)) == -1 &&
+              hit_at(S(POD_LX), S(POD_Y)) == HIT_OPTIONS && hit_at(S(POD_RX), S(POD_Y)) == HIT_MUSIC &&
+              ch_y(CH_COLS * CH_ROWS - 1) + CH_H < BAR_TOP - 20 && ch_x(CH_COLS - 1) + CH_W <= CLIENT_W - 20,
+              L"Wii look: a channel for each game and Play online, empty ones after, the two round buttons; all clear of the bar");
+    }
+    hub_set("look", L"classic"); /* the classic tiles, for the checks below */
+    int last = tile_x(PER_PAGE - 1) + tile_w();
+    CHECK(tile_x(0) >= 20 + ARROW_W && last <= CLIENT_W - 20 - ARROW_W, L"%d tiles fit across a page, between its arrows (%d..%d)", PER_PAGE, tile_x(0), last);
+    CHECK(G_SPORTS == 0 && G_RESORT == 1 && G_PARTY == 2 && G_MP9 == 3 && HOME_PAGES == 2,
+          L"page 1: Wii Sports, Wii Sports Resort, Wii Party; page 2: Mario Party 9");
+    CHECK(tile_x(G_MP9) == (CLIENT_W - tile_w()) / 2, L"a page of one tile has it in the middle");
+    g_page = PAGE_HOME;
     BOOL hits_ok = TRUE;
-    for (int i = 0; i < NGAMES; i++) hits_ok &= hit_at(S(tile_x(i) + tile_w() / 2), S(TILE_Y + tile_h() / 2)) == i;
+    for (int i = 0; i < NGAMES; i++) {
+        g_home_page = page_of(i);
+        layout_hits();
+        hits_ok &= hit_at(S(tile_x(i) + tile_w() / 2), S(TILE_Y + tile_h() / 2)) == i;
+    }
+    g_home_page = 0;
+    layout_hits();
+    CHECK(hit_at(S(CLIENT_W - 14 - ARROW_W / 2), S(arrow_y() + ARROW_H / 2)) == HIT_NEXT && hit_at(S(14 + ARROW_W / 2), S(arrow_y() + ARROW_H / 2)) == -1,
+          L"page 1 has a next-page arrow and no previous one");
+    g_home_page = 1;
+    layout_hits();
+    CHECK(hit_at(S(14 + ARROW_W / 2), S(arrow_y() + ARROW_H / 2)) == HIT_PREV && hit_at(S(CLIENT_W - 14 - ARROW_W / 2), S(arrow_y() + ARROW_H / 2)) == -1 &&
+          hit_at(S(tile_x(G_MP9) + tile_w() / 2), S(TILE_Y + tile_h() / 2)) == G_MP9 && hit_at(S(dot_x(0) + 7), S(DOTS_Y + 7)) == HIT_DOT0,
+          L"page 2: back arrow, Mario Party 9's tile, a dot per page");
+    g_home_page = 0;
+    layout_hits();
     CHECK(TILE_Y + tile_h() + 34 < ONLINE_Y, L"the line under each tile clears the Play online button");
     CHECK(hits_ok && hit_at(S(CLIENT_W / 2), S(ONLINE_Y + ONLINE_H / 2)) == HIT_ONLINE && hit_at(S(5), S(5)) == -1,
           L"clicking a tile opens that game; Play online; nothing in a corner");
+    hub_set("look", NULL);
     CHECK(sd_round_box(0, 0, 50, 30, 10) < 0 && sd_round_box(49.9f, 29.9f, 50, 30, 10) > 0 && fabsf(sd_round_box(50, 0, 50, 30, 10)) < .01f,
           L"rounded box edges");
     CHECK(sd_star5(0, 0, 10, .5f) < 0 && sd_star5(0, -9.9f, 10, .5f) < 0 && sd_star5(9, 9, 10, .5f) > 0, L"star: inside, its top point, outside");
     Canvas cv = {64, 48, calloc(64 * 48, 4)};
     draw_stripes(&cv);
     uint32_t mid_px = cv.px[24 * 64 + 32] & 255, top_px = cv.px[64 + 32] & 255;
-    draw_tile(&cv, 8, 6, 48, 36, 8, 0, 0.f, -2.f, 1.f); /* game 0, Wii Sports Resort, with no picture: drawn sky */
+    draw_tile(&cv, 8, 6, 48, 36, 8, G_RESORT, 0.f, -2.f, 1.f); /* Wii Sports Resort, with no picture: drawn sky */
     uint32_t sky = cv.px[14 * 64 + 32];
     CHECK(mid_px > top_px && (sky & 255) > ((sky >> 16) & 255), L"background brightest in the middle; the Resort tile is sky blue");
     draw_stripes(&cv);
-    draw_tile(&cv, 8, 6, 48, 36, 8, 0, 0.f, -2.f, 0.f);
+    draw_tile(&cv, 8, 6, 48, 36, 8, G_RESORT, 0.f, -2.f, 0.f);
     uint32_t bare = cv.px[14 * 64 + 32];
     draw_stripes(&cv);
     CHECK(bare == cv.px[14 * 64 + 32], L"a tile that hasn't faded in yet draws nothing");
-    draw_tile(&cv, 8, 6, 48, 36, 8, 0, 1.f, -2.f, 1.f);
+    draw_tile(&cv, 8, 6, 48, 36, 8, G_RESORT, 1.f, -2.f, 1.f);
     uint32_t plain = cv.px[24 * 64 + 32];
     draw_stripes(&cv);
-    draw_tile(&cv, 8, 6, 48, 36, 8, 0, 1.f, .6f, 1.f); /* the sweep's band through the middle */
+    draw_tile(&cv, 8, 6, 48, 36, 8, G_RESORT, 1.f, .6f, 1.f); /* the sweep's band through the middle */
     uint32_t swept = cv.px[24 * 64 + 32];
     CHECK(((swept >> 16) & 255) > ((plain >> 16) & 255) + 30, L"the light sweep brightens the tile where it passes");
     free(cv.px);
@@ -242,11 +283,11 @@ int wmain(void) {
 
     wprintf(L"tile pictures\n");
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    CHECK(picture_matches(0, L"resort.jpg") && picture_matches(0, L"Wii Sports Resort.png") && picture_matches(0, L"ResortRecomp.jpg") &&
-          picture_matches(1, L"party.jpg") && picture_matches(1, L"Wii Party.jpeg") && picture_matches(2, L"marioparty9.jpg") &&
-          picture_matches(2, L"Mario Party 9.png") && picture_matches(2, L"party9.jpg"),
+    CHECK(picture_matches(G_RESORT, L"resort.jpg") && picture_matches(G_RESORT, L"Wii Sports Resort.png") && picture_matches(G_RESORT, L"ResortRecomp.jpg") &&
+          picture_matches(G_PARTY, L"party.jpg") && picture_matches(G_PARTY, L"Wii Party.jpeg") && picture_matches(G_MP9, L"marioparty9.jpg") &&
+          picture_matches(G_MP9, L"Mario Party 9.png") && picture_matches(G_MP9, L"party9.jpg"),
           L"pictures match by game name, with or without Wii / Recomp");
-    CHECK(!picture_matches(1, L"marioparty9.jpg") && !picture_matches(2, L"party.jpg") && !picture_matches(0, L"party.jpg") && !picture_matches(0, L".jpg"),
+    CHECK(!picture_matches(G_PARTY, L"marioparty9.jpg") && !picture_matches(G_MP9, L"party.jpg") && !picture_matches(G_RESORT, L"party.jpg") && !picture_matches(G_RESORT, L".jpg"),
           L"and not another game's");
     ensure_art_folder();
     wchar_t ad[MAX_PATH], bmp[MAX_PATH];
@@ -264,22 +305,22 @@ int wmain(void) {
     path_join(bmp, ad, L"Wii Party.bmp");
     write_file(bmp, (const char*)bm, sizeof bm);
     BOOL changed = load_tile_pictures();
-    CHECK(changed && g_pic[1].px && g_pic[1].w == 8 && g_pic[1].h == 6 && !g_pic[0].px && !g_pic[2].px, L"Wii Party.bmp read for Wii Party only");
-    Col left = picture_at(&g_pic[1], .1f, .5f, 8.f / 6, 120.f), right = picture_at(&g_pic[1], .9f, .5f, 8.f / 6, 120.f);
+    CHECK(changed && g_pic[G_PARTY].px && g_pic[G_PARTY].w == 8 && g_pic[G_PARTY].h == 6 && !g_pic[G_RESORT].px && !g_pic[G_MP9].px, L"Wii Party.bmp read for Wii Party only");
+    Col left = picture_at(&g_pic[G_PARTY], .1f, .5f, 8.f / 6, 120.f), right = picture_at(&g_pic[G_PARTY], .9f, .5f, 8.f / 6, 120.f);
     CHECK(left.r > 200 && left.b < 50 && right.b > 200 && right.r < 50, L"its colours come through (red left, blue right)");
     CHECK(!load_tile_pictures(), L"reading again with nothing new changes nothing");
     DeleteFileW(bmp);
-    CHECK(load_tile_pictures() && !g_pic[1].px, L"taking the picture away goes back to the drawn tile");
+    CHECK(load_tile_pictures() && !g_pic[G_PARTY].px, L"taking the picture away goes back to the drawn tile");
     path_join(bmp, ad, L"Mario Party 9.png");
     write_file(bmp, "not a picture", 13);
     load_tile_pictures();
-    CHECK(!g_pic[2].px, L"a broken picture is ignored");
+    CHECK(!g_pic[G_MP9].px, L"a broken picture is ignored");
     DeleteFileW(bmp);
 
     wprintf(L"box art\n");
-    CHECK(!wcscmp(game_id(0), L"RZTE01") && !wcscmp(game_id(1), L"SUPE01") && !wcscmp(game_id(2), L"SSQE01"), L"each recomp's disc ID");
+    CHECK(!wcscmp(game_id(G_RESORT), L"RZTE01") && !wcscmp(game_id(G_PARTY), L"SUPE01") && !wcscmp(game_id(G_MP9), L"SSQE01"), L"each recomp's disc ID");
     wchar_t cov[MAX_PATH], cdir[MAX_PATH];
-    cover_path(1, cov);
+    cover_path(G_PARTY, cov);
     CHECK(wcsstr(cov, L"\\Tile art\\Covers\\SUPE01.png") != NULL, L"covers go in Tile art\\Covers, named by disc ID");
     wcscpy(cdir, cov);
     *wcsrchr(cdir, L'\\') = 0;
@@ -293,13 +334,13 @@ int wmain(void) {
     for (int n = 0; n < 6 * 12; n++) { *p++ = 40; *p++ = 220; *p++ = 40; *p++ = 255; }
     write_file(cov, (const char*)tb, sizeof tb);
     load_tile_pictures();
-    CHECK(g_pic[1].px && g_pic[1].h == 12 && !g_pic_own[1], L"with no picture of yours, a game shows its cover");
-    Col mid = picture_at(&g_pic[1], .5f, .5f, 4.f / 3, 180.f), side = picture_at(&g_pic[1], .03f, .5f, 4.f / 3, 180.f);
+    CHECK(g_pic[G_PARTY].px && g_pic[G_PARTY].h == 12 && !g_pic_own[G_PARTY], L"with no picture of yours, a game shows its cover");
+    Col mid = picture_at(&g_pic[G_PARTY], .5f, .5f, 4.f / 3, 180.f), side = picture_at(&g_pic[G_PARTY], .03f, .5f, 4.f / 3, 180.f);
     CHECK(mid.g > 200 && side.g < mid.g - 40 && side.g > side.r, L"a tall cover is whole in the middle, a dimmed blur of it at the sides (green %d, %d)", (int)mid.g, (int)side.g);
     path_join(bmp, ad, L"party.jpg"); /* a .bmp named .jpg: Windows reads it by what it is */
     write_file(bmp, (const char*)bm, sizeof bm);
     load_tile_pictures();
-    CHECK(g_pic[1].w == 8 && g_pic_own[1], L"your own picture wins over the cover");
+    CHECK(g_pic[G_PARTY].w == 8 && g_pic_own[G_PARTY], L"your own picture wins over the cover");
     DeleteFileW(bmp);
     DeleteFileW(cov);
     load_tile_pictures();
@@ -308,8 +349,8 @@ int wmain(void) {
     BOOL all_png = TRUE;
     for (int i = 0; i < NGAMES; i++) { cover_path(i, cov); all_png &= is_png(cov); }
     load_tile_pictures();
-    CHECK(got == NGAMES && all_png && g_pic[0].px && g_pic[1].px && g_pic[2].px && g_pic[0].h > g_pic[0].w,
-          L"GameTDB: %d covers downloaded and shown (%d x %d)", got, g_pic[0].w, g_pic[0].h);
+    CHECK(got == NGAMES && all_png && g_pic[G_RESORT].px && g_pic[G_PARTY].px && g_pic[G_MP9].px && g_pic[G_RESORT].h > g_pic[G_RESORT].w,
+          L"GameTDB: %d covers downloaded and shown (%d x %d)", got, g_pic[G_RESORT].w, g_pic[G_RESORT].h);
     memset(g_cover_tried, 0, sizeof g_cover_tried);
     CHECK(fetch_covers_now() == 0, L"covers already there aren't downloaded again");
 
