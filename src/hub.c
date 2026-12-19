@@ -52,7 +52,7 @@
 #include <wctype.h>
 #include <wincodec.h>
 
-#define HUB_VERSION L"1.9.0"
+#define HUB_VERSION L"1.10.0"
 #define RELAY_PORT 51020
 #define RELAY_PORT_S L"51020"
 #define FIREWALL_RULE L"Recomp Hub relay"
@@ -100,6 +100,7 @@ enum {
     ID_MODS = 500, ID_MTITLE, ID_MBLURB, ID_MLIST, ID_MADDFILE, ID_MADDDIR, ID_MREMOVE, ID_MOPEN, ID_MDOLPHIN, ID_MDOLPHINNOTE,
     ID_MPLAY, ID_MSTATUS,
     ID_PTITLE = 600, ID_PLOOKWII, ID_PLOOKCLASSIC, ID_PAUTO, ID_PMUSIC, ID_PMUSICDIR, ID_PARTDIR, ID_PNOTE,
+    ID_PFULL,
 };
 #define WM_JOB_STATUS (WM_APP + 1) /* wParam: 0 game status, 1 build status, 2 online text; lParam: malloc'd text */
 #define WM_JOB_PROGRESS (WM_APP + 2) /* wParam: 0..100, or (WPARAM)-1 for "busy, no percentage" */
@@ -115,7 +116,8 @@ static HWND g_wnd;
 static HINSTANCE g_inst;
 static HFONT g_font, g_font_big, g_font_head, g_font_small;
 static HBRUSH g_white;
-static int g_dpi = 96;
+static int g_dpi = 96;      /* the size everything is drawn at now: the screen's own, or more in full screen */
+static int g_base_dpi = 96; /* the screen's own, for the window */
 static int g_page = PAGE_HOME;
 static volatile LONG g_busy = 0;
 static int g_job_game = -1; /* which game a running job is for */
@@ -1111,17 +1113,158 @@ static void play_game(int i) {
 }
 
 /* ================= the window ================= */
-static HWND add(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HFONT font) {
-    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | style, S(x), S(y), S(w), S(h), g_wnd, (HMENU)(INT_PTR)id, g_inst, NULL);
-    SendMessageW(c, WM_SETFONT, (WPARAM)(font ? font : g_font), TRUE);
+/* Each control's place in the layout and its font, so they can be put again at another size. */
+typedef struct { HWND h; int x, y, w, h_; HFONT* font; } Placed;
+static Placed g_placed[96];
+static int g_nplaced;
+static HWND add(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HFONT* font) {
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | style, g_ox + S(x), g_oy + S(y), S(w), S(h), g_wnd, (HMENU)(INT_PTR)id, g_inst, NULL);
+    if (!font) font = &g_font;
+    SendMessageW(c, WM_SETFONT, (WPARAM)*font, TRUE);
+    if (g_nplaced < (int)(sizeof g_placed / sizeof *g_placed)) g_placed[g_nplaced++] = (Placed){c, x, y, w, h, font};
     return c;
+}
+static const struct { const wchar_t* t; int w; } MOD_COLS[] = {{L"Mod", 160}, {L"What's in it", 206}, {L"Plays in", 168}};
+static void place_controls(void) {
+    for (int i = 0; i < g_nplaced; i++) {
+        Placed* p = &g_placed[i];
+        SendMessageW(p->h, WM_SETFONT, (WPARAM)*p->font, FALSE);
+        SetWindowPos(p->h, NULL, g_ox + S(p->x), g_oy + S(p->y), S(p->w), S(p->h_), SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    for (int k = 0; k < 3; k++) ListView_SetColumnWidth(ctl(ID_MLIST), k, S(MOD_COLS[k].w));
+    /* the list's tick boxes */
+    int s = S(16);
+    HIMAGELIST il = ImageList_Create(s, s, ILC_COLOR32, 2, 0);
+    BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), s, -s, 1, 32, BI_RGB, 0, 0, 0, 0, 0}};
+    for (int on = 0; il && on < 2; on++) {
+        void* px;
+        HBITMAP b = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &px, NULL, 0);
+        if (!b) break;
+        Canvas c = {s, s, px, 0, 0};
+        memset(px, 255, (size_t)s * s * 4);
+        draw_check(&c, fs(1.5f), fs(1.5f), fs(13), on, FALSE, FALSE);
+        for (int i = 0; i < s * s; i++) c.px[i] |= 0xFF000000u;
+        ImageList_Add(il, b, NULL);
+        DeleteObject(b);
+    }
+    if (il) { /* none for a moment, as a list's rows only shrink once the bigger boxes are gone */
+        HIMAGELIST old = ListView_SetImageList(ctl(ID_MLIST), NULL, LVSIL_STATE);
+        if (old) ImageList_Destroy(old);
+        SendMessageW(ctl(ID_MLIST), WM_SETFONT, (WPARAM)g_font, FALSE);
+        ListView_SetImageList(ctl(ID_MLIST), il, LVSIL_STATE);
+        SendMessageW(ctl(ID_MLIST), WM_SETFONT, (WPARAM)g_font, TRUE);
+    }
+}
+/* Draws a tick box or radio button whole, when the layout is bigger than the screen's own size (theirs stay small). */
+static LRESULT paint_check(const NMCUSTOMDRAW* d) {
+    HWND b = d->hdr.hwndFrom;
+    LONG_PTR type = GetWindowLongPtrW(b, GWL_STYLE) & BS_TYPEMASK;
+    if (g_dpi == g_base_dpi || (type != BS_AUTOCHECKBOX && type != BS_AUTORADIOBUTTON)) return CDRF_DODEFAULT;
+    if (d->dwDrawStage != CDDS_PREPAINT) return CDRF_DODEFAULT;
+    RECT r = d->rc;
+    GetClientRect(b, &r);
+    BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), r.right, -r.bottom, 1, 32, BI_RGB, 0, 0, 0, 0, 0}};
+    void* px;
+    HBITMAP bmp = CreateDIBSection(d->hdc, &bi, DIB_RGB_COLORS, &px, NULL, 0);
+    if (!bmp) return CDRF_DODEFAULT;
+    memset(px, 255, (size_t)r.right * r.bottom * 4);
+    Canvas c = {r.right, r.bottom, px, 0, 0};
+    draw_check(&c, fs(1), (r.bottom - fs(13)) / 2, fs(13), SendMessageW(b, BM_GETCHECK, 0, 0) == BST_CHECKED, type == BS_AUTORADIOBUTTON, (d->uItemState & CDIS_HOT) != 0);
+    HDC mem = CreateCompatibleDC(d->hdc);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    wchar_t text[160];
+    GetWindowTextW(b, text, 160);
+    SetBkMode(mem, TRANSPARENT);
+    text_in(mem, text, S(19), 0, r.right - S(19), r.bottom, g_font, RGB(20, 20, 20), DT_VCENTER | DT_SINGLELINE);
+    if ((d->uItemState & CDIS_FOCUS) && !(SendMessageW(b, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        RECT f = {S(17), 1, S(17), r.bottom - 1};
+        SIZE sz;
+        GetTextExtentPoint32W(mem, text, (int)wcslen(text), &sz);
+        f.right = S(21) + sz.cx;
+        SetTextColor(mem, 0);
+        DrawFocusRect(mem, &f);
+    }
+    BitBlt(d->hdc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(bmp);
+    return CDRF_SKIPDEFAULT;
+}
+
+static void make_fonts(void) { /* at the size g_dpi says */
+    static const struct { HFONT* f; int size, weight, underline; const wchar_t* face; } k[] = {
+        {&g_font, 14, FW_NORMAL, 0, L"Segoe UI"}, {&g_font_small, 12, FW_NORMAL, 0, L"Segoe UI"},
+        {&g_font_big, 24, FW_SEMIBOLD, 0, L"Segoe UI"}, {&g_font_head, 26, FW_BOLD, 0, L"Segoe UI"},
+        {&g_font_heading, 30, FW_NORMAL, 0, L"Segoe UI"}, {&g_font_pill, 22, FW_BOLD, 0, L"Segoe UI"},
+        {&g_font_sym, 22, FW_NORMAL, 0, L"Segoe UI Symbol"}, {&g_font_section, 14, FW_SEMIBOLD, 0, L"Segoe UI"},
+        {&g_font_link, 12, FW_NORMAL, 1, L"Segoe UI"}, {&g_font_clock, 40, FW_LIGHT, 0, L"Segoe UI Light"},
+        {&g_font_date, 21, FW_NORMAL, 0, L"Segoe UI"}};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++)
+        *k[i].f = CreateFontW(-S(k[i].size), 0, 0, 0, k[i].weight, 0, k[i].underline, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, k[i].face);
+}
+
+/* Draws everything at the size that suits a w x h window: in full screen the layout grows to fill it, centred, with the
+   background running on to the edges; as a window it's the screen's own size. */
+static void fit_layout(int w, int h) {
+    int dpi = g_base_dpi, ox = 0, oy = 0;
+    if (g_full) {
+        int a = w * 96 / CLIENT_W, b = h * 96 / CLIENT_H;
+        dpi = a < b ? a : b;
+        if (dpi < 48) dpi = 48;
+        ox = (w - MulDiv(CLIENT_W, dpi, 96)) / 2;
+        oy = (h - MulDiv(CLIENT_H, dpi, 96)) / 2;
+    }
+    if (dpi != g_dpi) {
+        HFONT old[] = {g_font, g_font_small, g_font_big, g_font_head, g_font_heading, g_font_pill, g_font_sym, g_font_section, g_font_link, g_font_clock, g_font_date};
+        g_dpi = dpi;
+        make_fonts();
+        g_ox = ox;
+        g_oy = oy;
+        place_controls();
+        for (size_t i = 0; i < sizeof old / sizeof *old; i++) DeleteObject(old[i]); /* the controls have the new ones now */
+    } else if (ox != g_ox || oy != g_oy) {
+        g_ox = ox;
+        g_oy = oy;
+        place_controls();
+    }
+    layout_hits();
+}
+#define WINDOW_STYLE (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN)
+static void fill_screen(void) { /* the screen the window is on */
+    MONITORINFO mi = {sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONEAREST), &mi);
+    RECT r = mi.rcMonitor;
+    fit_layout(r.right - r.left, r.bottom - r.top);
+    SetWindowPos(g_wnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+}
+/* Full screen (F11, Alt+Enter, the round button, Options, or the title bar's maximize button) and back. Remembered. */
+static void set_full(BOOL on) {
+    static RECT was;
+    if (on == g_full) return;
+    LONG_PTR vis = GetWindowLongPtrW(g_wnd, GWL_STYLE) & WS_VISIBLE;
+    g_full = on;
+    g_hover = g_pressed = -1;
+    if (on) {
+        GetWindowRect(g_wnd, &was);
+        SetWindowLongPtrW(g_wnd, GWL_STYLE, (LONG_PTR)(WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN) | vis);
+        fill_screen();
+    } else {
+        fit_layout(0, 0);
+        RECT r = {0, 0, S(CLIENT_W), S(CLIENT_H)};
+        AdjustWindowRect(&r, WINDOW_STYLE, FALSE);
+        SetWindowLongPtrW(g_wnd, GWL_STYLE, (LONG_PTR)WINDOW_STYLE | vis);
+        SetWindowPos(g_wnd, NULL, was.left, was.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOZORDER);
+    }
+    hub_set("fullscreen", on ? L"1" : NULL);
+    SendMessageW(ctl(ID_PFULL), BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+    redraw();
 }
 static const int GAME_IDS[] = {ID_TITLE, ID_BLURB, ID_G1, ID_G2, ID_G3, ID_GETSTATUS, ID_DOWNLOAD, ID_EXISTING, ID_DLPROG,
                                ID_ROMLBL, ID_ROM, ID_ROMBROWSE, ID_TOOLLBL, ID_TOOL, ID_TOOLBROWSE, ID_BUILD, ID_BUILDSTATUS,
                                ID_BUILDDETAIL, ID_BUILDPROG, ID_PLAY, ID_OPENDIR, ID_PLAYNOTE, ID_UNINSTALL};
 static const int MODS_IDS[] = {ID_MTITLE, ID_MBLURB, ID_MLIST, ID_MADDFILE, ID_MADDDIR, ID_MREMOVE, ID_MOPEN, ID_MDOLPHIN,
                                ID_MDOLPHINNOTE, ID_MPLAY, ID_MSTATUS};
-static const int OPTION_IDS[] = {ID_PTITLE, ID_PLOOKWII, ID_PLOOKCLASSIC, ID_PAUTO, ID_PMUSIC, ID_PMUSICDIR, ID_PARTDIR, ID_PNOTE};
+static const int OPTION_IDS[] = {ID_PTITLE, ID_PLOOKWII, ID_PLOOKCLASSIC, ID_PAUTO, ID_PMUSIC, ID_PMUSICDIR, ID_PARTDIR, ID_PNOTE, ID_PFULL};
 static const int ONLINE_IDS[] = {ID_OTITLE, ID_OBLURB, ID_OG1, ID_HOST, ID_STOP, ID_COPY, ID_OSTATUS, ID_AUTOSTART,
                                  ID_OG2, ID_JOINLBL, ID_JOIN, ID_USEJOIN, ID_JOINNOTE, ID_UNSERVER};
 
@@ -1131,7 +1274,7 @@ static void create_controls(void) {
     /* The pages' controls sit on the white card that look.c paints (CARD_X..). */
     const int X = CARD_X + 14, W = CARD_W - 28;
     /* a game's page */
-    add(L"STATIC", L"", 0, X, 16, W, 36, ID_TITLE, g_font_big);
+    add(L"STATIC", L"", 0, X, 16, W, 36, ID_TITLE, &g_font_big);
     add(L"STATIC", L"", 0, X, 54, W, 20, ID_BLURB, NULL);
     add(L"STATIC", L"", SS_PATHELLIPSIS, X + 16, 108, W - 32, 20, ID_GETSTATUS, NULL); /* a long folder gets "..." */
     add(L"BUTTON", L"Download && install", WS_TABSTOP, X + 16, 134, 190, 32, ID_DOWNLOAD, NULL);
@@ -1147,22 +1290,21 @@ static void create_controls(void) {
     add(L"BUTTON", L"Build", WS_TABSTOP, X + 16, 344, 190, 34, ID_BUILD, NULL);
     add(PROGRESS_CLASSW, L"", 0, X + 16, 388, 190, 10, ID_BUILDPROG, NULL);
     add(L"STATIC", L"", SS_EDITCONTROL, X + 220, 340, W - 236, 38, ID_BUILDSTATUS, NULL);
-    add(L"STATIC", L"", SS_ENDELLIPSIS, X + 220, 382, W - 236, 20, ID_BUILDDETAIL, g_font_small);
-    add(L"BUTTON", L"Play", WS_TABSTOP | BS_DEFPUSHBUTTON, X + 16, 452, 190, 40, ID_PLAY, g_font_big);
+    add(L"STATIC", L"", SS_ENDELLIPSIS, X + 220, 382, W - 236, 20, ID_BUILDDETAIL, &g_font_small);
+    add(L"BUTTON", L"Play", WS_TABSTOP | BS_DEFPUSHBUTTON, X + 16, 452, 190, 40, ID_PLAY, &g_font_big);
     add(L"BUTTON", L"Open folder", WS_TABSTOP, X + 216, 452, 120, 40, ID_OPENDIR, NULL);
-    add(L"STATIC", L"Play opens the game's own launcher: graphics, controllers, Mii Maker and online rooms.", 0, X + 348, 450, W - 362, 48, ID_PLAYNOTE, g_font_small);
+    add(L"STATIC", L"Play opens the game's own launcher: graphics, controllers, Mii Maker and online rooms.", 0, X + 348, 450, W - 362, 48, ID_PLAYNOTE, &g_font_small);
     add(L"BUTTON", L"Mods...", WS_TABSTOP, SIDE_X + 26, 352, SIDE_W - 52, 34, ID_MODS, NULL); /* under the tile, left of the card */
     /* a game's mods */
-    add(L"STATIC", L"", 0, X, 16, W, 36, ID_MTITLE, g_font_big);
+    add(L"STATIC", L"", 0, X, 16, W, 36, ID_MTITLE, &g_font_big);
     add(L"STATIC", L"", 0, X, 54, W, 20, ID_MBLURB, NULL);
     {
         HWND lv = add(WC_LISTVIEWW, L"", WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, X + 16, 110, W - 32, 170, ID_MLIST, NULL);
         ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-        static const struct { const wchar_t* t; int w; } cols[] = {{L"Mod", 160}, {L"What's in it", 206}, {L"Plays in", 168}};
         for (int k = 0; k < 3; k++) {
             LVCOLUMNW c = {LVCF_TEXT | LVCF_WIDTH};
-            c.pszText = (wchar_t*)cols[k].t;
-            c.cx = S(cols[k].w);
+            c.pszText = (wchar_t*)MOD_COLS[k].t;
+            c.cx = S(MOD_COLS[k].w);
             ListView_InsertColumn(lv, k, &c);
         }
     }
@@ -1171,21 +1313,22 @@ static void create_controls(void) {
     add(L"BUTTON", L"Remove", WS_TABSTOP, X + 344, 288, 80, 30, ID_MREMOVE, NULL);
     add(L"BUTTON", L"Open mods folder", WS_TABSTOP, X + 432, 288, W - 448, 30, ID_MOPEN, NULL);
     add(L"BUTTON", L"Play this game in Dolphin, with these mods and your save", WS_TABSTOP | BS_AUTOCHECKBOX, X + 16, 368, W - 32, 22, ID_MDOLPHIN, NULL);
-    add(L"STATIC", L"", 0, X + 16, 394, W - 32, 52, ID_MDOLPHINNOTE, g_font_small);
-    add(L"BUTTON", L"Play", WS_TABSTOP | BS_DEFPUSHBUTTON, X + 16, 452, 190, 40, ID_MPLAY, g_font_big);
-    add(L"STATIC", L"", 0, X + 220, 452, W - 236, 44, ID_MSTATUS, g_font_small);
+    add(L"STATIC", L"", 0, X + 16, 394, W - 32, 52, ID_MDOLPHINNOTE, &g_font_small);
+    add(L"BUTTON", L"Play", WS_TABSTOP | BS_DEFPUSHBUTTON, X + 16, 452, 190, 40, ID_MPLAY, &g_font_big);
+    add(L"STATIC", L"", 0, X + 220, 452, W - 236, 44, ID_MSTATUS, &g_font_small);
     /* options */
-    add(L"STATIC", L"Options", 0, X, 16, W, 36, ID_PTITLE, g_font_big);
+    add(L"STATIC", L"Options", 0, X, 16, W, 36, ID_PTITLE, &g_font_big);
     add(L"BUTTON", L"Wii Menu: the games as channels, with the time and date below", WS_TABSTOP | BS_AUTORADIOBUTTON | WS_GROUP, X + 16, 112, W - 32, 24, ID_PLOOKWII, NULL);
     add(L"BUTTON", L"Classic: big tiles, three to a page", WS_TABSTOP | BS_AUTORADIOBUTTON, X + 16, 140, W - 32, 24, ID_PLOOKCLASSIC, NULL);
-    add(L"BUTTON", L"Keep games up to date: each newest release from GitHub, built from your disc", WS_TABSTOP | BS_AUTOCHECKBOX | WS_GROUP, X + 16, 222, W - 32, 24, ID_PAUTO, NULL);
-    add(L"BUTTON", L"Menu music (songs from the Music folder)", WS_TABSTOP | BS_AUTOCHECKBOX, X + 16, 310, W - 32, 24, ID_PMUSIC, NULL);
-    add(L"BUTTON", L"Open the Music folder", WS_TABSTOP, X + 16, 342, 190, 30, ID_PMUSICDIR, NULL);
-    add(L"BUTTON", L"Open the Tile art folder", WS_TABSTOP, X + 16, 430, 190, 30, ID_PARTDIR, NULL);
-    add(L"STATIC", L"Pictures there show on the games' tiles and channels.", 0, X + 216, 436, W - 232, 24, ID_PNOTE, g_font_small);
+    add(L"BUTTON", L"Full screen (F11, or Alt+Enter)", WS_TABSTOP | BS_AUTOCHECKBOX | WS_GROUP, X + 16, 168, W - 32, 24, ID_PFULL, NULL);
+    add(L"BUTTON", L"Keep games up to date: each newest release from GitHub, built from your disc", WS_TABSTOP | BS_AUTOCHECKBOX | WS_GROUP, X + 16, 250, W - 32, 24, ID_PAUTO, NULL);
+    add(L"BUTTON", L"Menu music (songs from the Music folder)", WS_TABSTOP | BS_AUTOCHECKBOX, X + 16, 338, W - 32, 24, ID_PMUSIC, NULL);
+    add(L"BUTTON", L"Open the Music folder", WS_TABSTOP, X + 16, 370, 190, 30, ID_PMUSICDIR, NULL);
+    add(L"BUTTON", L"Open the Tile art folder", WS_TABSTOP, X + 16, 458, 190, 30, ID_PARTDIR, NULL);
+    add(L"STATIC", L"Pictures there show on the games' tiles and channels.", 0, X + 216, 464, W - 232, 24, ID_PNOTE, &g_font_small);
     /* the online page */
-    add(L"STATIC", L"Play online", 0, X, 16, W, 36, ID_OTITLE, g_font_big);
-    add(L"STATIC", L"Online play goes through a small relay server (one works for all four games). One person runs it; "
+    add(L"STATIC", L"Play online", 0, X, 16, W, 36, ID_OTITLE, &g_font_big);
+    add(L"STATIC", L"Online play goes through a small relay server (one works for every game). One person runs it; "
                    L"everyone else only types its address.", 0, X, 54, W, 36, ID_OBLURB, NULL);
     add(L"BUTTON", L"Set up my server for me", WS_TABSTOP | BS_DEFPUSHBUTTON, X + 16, 122, 220, 36, ID_HOST, NULL);
     add(L"BUTTON", L"Stop server", WS_TABSTOP, X + 246, 122, 120, 36, ID_STOP, NULL);
@@ -1196,7 +1339,7 @@ static void create_controls(void) {
     add(L"STATIC", L"The server address your friend gave you", 0, X + 16, 398, W - 32, 18, ID_JOINLBL, NULL);
     add(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, X + 16, 418, W - 186, 28, ID_JOIN, NULL);
     add(L"BUTTON", L"Use this server", WS_TABSTOP, X + W - 160, 417, 144, 30, ID_USEJOIN, NULL);
-    add(L"STATIC", L"Then open a game, go to Online, and join with the room code the host gives you.", 0, X + 16, 456, W - 32, 20, ID_JOINNOTE, g_font_small);
+    add(L"STATIC", L"Then open a game, go to Online, and join with the room code the host gives you.", 0, X + 16, 456, W - 32, 20, ID_JOINNOTE, &g_font_small);
 }
 
 static void refresh_nav(void) {
@@ -1256,6 +1399,7 @@ static void refresh_page(void) {
     if (g_page == PAGE_OPTIONS) {
         SendMessageW(ctl(ID_PLOOKWII), BM_SETCHECK, look_wii() ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(ctl(ID_PLOOKCLASSIC), BM_SETCHECK, look_wii() ? BST_UNCHECKED : BST_CHECKED, 0);
+        SendMessageW(ctl(ID_PFULL), BM_SETCHECK, g_full ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(ctl(ID_PAUTO), BM_SETCHECK, auto_update_on() ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(ctl(ID_PMUSIC), BM_SETCHECK, music_on() ? BST_CHECKED : BST_UNCHECKED, 0);
     }
@@ -1532,6 +1676,9 @@ static void on_command(int id) {
     case ID_PLOOKCLASSIC:
         hub_set("look", id == ID_PLOOKWII ? NULL : L"classic");
         return;
+    case ID_PFULL:
+        set_full(!g_full);
+        break;
     case ID_PAUTO: {
         BOOL on = SendMessageW(ctl(ID_PAUTO), BM_GETCHECK, 0, 0) == BST_CHECKED;
         hub_set("auto_update", on ? L"1" : L"0");
@@ -1756,6 +1903,7 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_NOTIFY: { /* a mod's tick box */
         NMHDR* n = (NMHDR*)lp;
+        if (n->code == NM_CUSTOMDRAW && n->idFrom != ID_MLIST) return paint_check((NMCUSTOMDRAW*)lp);
         if (n->idFrom == ID_MLIST && n->code == LVN_ITEMCHANGED && !g_filling_mods) {
             NMLISTVIEW* v = (NMLISTVIEW*)lp;
             if ((v->uChanged & LVIF_STATE) && ((v->uNewState ^ v->uOldState) & LVIS_STATEIMAGEMASK) && v->iItem >= 0)
@@ -1833,8 +1981,25 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_SIZE:
+        if (wp == SIZE_MAXIMIZED && !g_full) { /* by a window shortcut: that means full screen here */
+            PostMessageW(w, WM_SYSCOMMAND, SC_RESTORE, 0);
+            PostMessageW(w, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+            return 0;
+        }
         if (wp == SIZE_MINIMIZED) music_pause();
         else if (wp == SIZE_RESTORED && !g_music_away) music_resume();
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) == SC_MAXIMIZE) { /* the title bar's button, or a double click on it */
+            set_full(TRUE);
+            return 0;
+        }
+        break;
+    case WM_DISPLAYCHANGE: /* the screen changed size under it */
+        if (g_full) {
+            fill_screen();
+            redraw();
+        }
         return 0;
     case WM_JOB_STATUS: {
         wchar_t* text = (wchar_t*)lp;
@@ -1934,6 +2099,18 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w, m, wp, lp);
 }
 
+/* F11 and Alt+Enter turn full screen on and off, once per press. Esc leaves it from the home screen; on the pages
+   Esc is Back, as ever. */
+static BOOL full_key(const MSG* m) {
+    if ((m->message == WM_KEYDOWN && m->wParam == VK_F11) || (m->message == WM_SYSKEYDOWN && m->wParam == VK_RETURN)) {
+        if (!(m->lParam & (1 << 30))) set_full(!g_full);
+        return TRUE;
+    }
+    if (m->message != WM_KEYDOWN || m->wParam != VK_ESCAPE || !g_full || g_page != PAGE_HOME) return FALSE;
+    set_full(FALSE);
+    return TRUE;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     (void)prev;
     g_inst = inst;
@@ -1958,18 +2135,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES};
     InitCommonControlsEx(&icc);
     HDC screen = GetDC(NULL);
-    g_dpi = GetDeviceCaps(screen, LOGPIXELSY);
+    g_dpi = g_base_dpi = GetDeviceCaps(screen, LOGPIXELSY);
     ReleaseDC(NULL, screen);
-    g_font = CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_font_small = CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_font_big = CreateFontW(-S(24), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_font_head = CreateFontW(-S(26), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    make_fonts();
     g_white = CreateSolidBrush(RGB(255, 255, 255));
-    g_font_heading = CreateFontW(-S(30), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_font_pill = CreateFontW(-S(22), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_font_sym = CreateFontW(-S(22), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI Symbol");
-    g_font_section = CreateFontW(-S(14), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_font_link = CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, 0, TRUE, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 
     WNDCLASSW wc = {0};
     wc.lpfnWndProc = wnd_proc;
@@ -1979,14 +2148,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
     wc.lpszClassName = L"RecompHub";
     RegisterClassW(&wc);
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    RECT r = {0, 0, S(880), S(528)};
+    DWORD style = WINDOW_STYLE;
+    RECT r = {0, 0, S(CLIENT_W), S(CLIENT_H)};
     AdjustWindowRect(&r, style, FALSE);
     HWND w = CreateWindowW(L"RecompHub", L"Recomp Hub " HUB_VERSION, style, CW_USEDEFAULT, CW_USEDEFAULT,
                            r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
+    {
+        wchar_t v[8] = L"";
+        hub_get("fullscreen", v, 8);
+        if (!wcscmp(v, L"1")) set_full(TRUE); /* as it was left */
+    }
     ShowWindow(w, show);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
+        if (full_key(&msg)) continue;
         if (msg.message == WM_KEYDOWN && home_key(msg.wParam)) continue;
         if (IsDialogMessageW(w, &msg)) continue;
         TranslateMessage(&msg);

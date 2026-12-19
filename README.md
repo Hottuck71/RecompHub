@@ -29,6 +29,9 @@ Put `RecompHub.exe` in a folder with plenty of free space (about 20 GB per game)
    Wii Sports Resort and Wii Play; Wii Music, Wii Party and Mario Party 9; then Go Vacation. The round arrows at the sides, the dots under the tiles, the mouse wheel,
    Page Up and Down, or the arrow keys past the last tile turn the page. The tiles drop in when the hub opens; the one you point at grows, glows and catches a sweep of
    light, and zooms with a little chime as it opens. *Back* (or Esc) returns.
+   **Full screen:** press F11 or Alt+Enter, the round button with four corners, the title bar's maximize button, or
+   tick it in Options. Everything grows to fit the screen and stays sharp. F11 again, or Esc on the home screen, goes
+   back to the window; the X button beside it closes the hub. It opens the way you left it.
 2. **Get the game files.** *Download & install* fetches that recomp's newest release from GitHub (about 160 MB)
    into `Games\<recomp>` next to the hub. If you already unpacked a recomp, use *Use a folder I already have*
    instead. *Update to newest* later keeps your settings, save and build.

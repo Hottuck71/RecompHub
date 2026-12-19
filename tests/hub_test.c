@@ -348,6 +348,9 @@ int wmain(void) {
     DeleteFileW(cov);
     load_tile_pictures();
     memset(g_cover_tried, 0, sizeof g_cover_tried);
+    if (_wgetenv(L"RECOMPHUB_TEST_NO_COVERS")) { /* GameTDB is down now and then, and each try waits a minute */
+        wprintf(L"  SKIPPED  downloading covers from GameTDB\n");
+    } else {
     int got = fetch_covers_now();
     BOOL all_png = TRUE;
     for (int i = 0; i < NGAMES; i++) { cover_path(i, cov); all_png &= is_png(cov); }
@@ -356,6 +359,7 @@ int wmain(void) {
           L"GameTDB: %d covers downloaded and shown (%d x %d)", got, g_pic[G_RESORT].w, g_pic[G_RESORT].h);
     memset(g_cover_tried, 0, sizeof g_cover_tried);
     CHECK(fetch_covers_now() == 0, L"covers already there aren't downloaded again");
+    }
 
     wprintf(L"click chime\n");
     make_click();
@@ -377,6 +381,72 @@ int wmain(void) {
     CHECK(second > before * 1.2f, L"the second note comes in at 55 ms");
     CHECK(late < 300, L"it ends in silence (no click at the end)");
     CHECK(PlaySoundW((LPCWSTR)g_click_wav, NULL, SND_MEMORY | SND_SYNC | SND_NODEFAULT), L"Windows plays it");
+
+    wprintf(L"full screen (a window that's never shown)\n");
+    hub_set("auto_update", L"0");
+    hub_set("music", L"0");
+    g_inst = GetModuleHandleW(NULL);
+    g_white = CreateSolidBrush(RGB(255, 255, 255));
+    INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES};
+    InitCommonControlsEx(&icc);
+    make_fonts();
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = wnd_proc;
+    wc.hInstance = g_inst;
+    wc.lpszClassName = L"RecompHubTest";
+    RegisterClassW(&wc);
+    RECT r0 = {0, 0, S(CLIENT_W), S(CLIENT_H)}, r, c;
+    AdjustWindowRect(&r0, WINDOW_STYLE, FALSE);
+    CreateWindowW(L"RecompHubTest", L"", WINDOW_STYLE, 120, 90, r0.right - r0.left, r0.bottom - r0.top, NULL, NULL, g_inst, NULL);
+    GetWindowRect(g_wnd, &r0);
+    MONITORINFO mi = {sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONEAREST), &mi);
+    g_page = PAGE_HOME;
+    SetWindowTextW(ctl(ID_JOIN), L"typed.example");
+    LVITEMW row = {LVIF_TEXT, 0};
+    row.pszText = L"A mod";
+    g_filling_mods = TRUE;
+    ListView_InsertItem(ctl(ID_MLIST), &row);
+    ListView_SetCheckState(ctl(ID_MLIST), 0, TRUE);
+    RECT row0, row1, row2;
+    ListView_GetItemRect(ctl(ID_MLIST), 0, &row0, LVIR_BOUNDS);
+    MSG f11 = {g_wnd, WM_KEYDOWN, VK_F11, 0}, held = {g_wnd, WM_KEYDOWN, VK_F11, 1 << 30}, esc = {g_wnd, WM_KEYDOWN, VK_ESCAPE, 0}, alt_enter = {g_wnd, WM_SYSKEYDOWN, VK_RETURN, 1 << 29};
+    CHECK(!full_key(&esc) && !g_full, L"Esc does nothing to a window");
+    CHECK(full_key(&f11) && g_full && GetWindowRect(g_wnd, &r) && EqualRect(&r, &mi.rcMonitor), L"F11 fills the screen (%ld x %ld)", r.right - r.left, r.bottom - r.top);
+    GetClientRect(g_wnd, &c);
+    CHECK(EqualRect(&c, &(RECT){0, 0, r.right - r.left, r.bottom - r.top}), L"no title bar or border");
+    CHECK(S(CLIENT_W) + 2 * g_ox <= c.right + 1 && S(CLIENT_H) + 2 * g_oy <= c.bottom + 1 && (g_ox <= 10 * g_dpi / 96 || g_oy <= 10 * g_dpi / 96), L"the layout fits, and fills it one way (%d%%, %d and %d to spare)", g_dpi * 100 / 96, g_ox, g_oy);
+    CHECK(full_key(&held) && g_full, L"holding F11 down doesn't flicker back");
+    int bx, by, br;
+    mini_button(HIT_QUIT, &bx, &by, &br);
+    CHECK(hit_at(g_ox + S(bx), g_oy + S(by)) == HIT_QUIT && hit_at(g_ox + S(POD_LX), g_oy + S(POD_Y)) == HIT_OPTIONS, L"the buttons are where they're drawn");
+    ListView_GetItemRect(ctl(ID_MLIST), 0, &row1, LVIR_BOUNDS);
+    RECT q;
+    GetWindowRect(ctl(ID_PLAY), &q);
+    CHECK(q.right - q.left == S(190) && q.left - r.left == g_ox + S(CARD_X + 30), L"the pages' buttons grew with it");
+    hub_get("fullscreen", v, 8);
+    CHECK(!wcscmp(v, L"1"), L"remembered");
+    g_page = PAGE_OPTIONS;
+    CHECK(!full_key(&esc) && g_full, L"Esc on a page is Back, not this");
+    g_page = PAGE_HOME;
+    CHECK(full_key(&esc) && !g_full && GetWindowRect(g_wnd, &r) && EqualRect(&r, &r0), L"Esc at home: the same window in the same place");
+    hub_get("fullscreen", v, 8);
+    GetWindowTextW(ctl(ID_JOIN), v + 10, 64);
+    CHECK(!v[0] && !wcscmp(v + 10, L"typed.example") && g_dpi == g_base_dpi && !g_ox && !g_oy, L"settings, typed text and sizes as before");
+    ListView_GetItemRect(ctl(ID_MLIST), 0, &row2, LVIR_BOUNDS);
+    CHECK(row1.bottom - row1.top > row0.bottom - row0.top && row2.bottom - row2.top <= row0.bottom - row0.top + 2 && ListView_GetCheckState(ctl(ID_MLIST), 0),
+          L"the mod list's rows grow and shrink again, ticks kept (%ld, %ld, %ld)", row0.bottom - row0.top, row1.bottom - row1.top, row2.bottom - row2.top);
+    SendMessageW(g_wnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+    CHECK(g_full, L"the maximize button does it too");
+    CHECK(full_key(&alt_enter) && !g_full, L"and Alt+Enter");
+    mini_button(HIT_QUIT, &bx, &by, &br);
+    CHECK(hit_at(S(bx), S(by)) == -1, L"the Close button is only there in full screen");
+    DWORD gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int k = 0; k < 40; k++) set_full(!g_full);
+    DWORD gdi2 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    CHECK(gdi2 <= gdi + 8, L"going back and forth 40 times leaks nothing (%lu, then %lu drawing objects)", gdi, gdi2);
+    DestroyWindow(g_wnd);
+    g_wnd = NULL;
 
     remove_tree(tmp);
     wprintf(failures ? L"\n%d FAILED\n" : L"\nall passed\n", failures);

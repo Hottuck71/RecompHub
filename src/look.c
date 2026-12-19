@@ -6,7 +6,9 @@
    GDI+; text goes on top with ordinary GDI. All sizes are in 96-DPI units, scaled with S(). */
 
 /* ================= drawing ================= */
-typedef struct { int w, h; uint32_t* px; } Canvas; /* 0x00RRGGBB, top row first */
+/* 0x00RRGGBB, top row first. ox, oy: where the 880 x 528 layout's corner is, so a wider or taller screen has room
+   around it; everything but the stripes draws from there. */
+typedef struct { int w, h; uint32_t* px; int ox, oy; } Canvas;
 typedef struct { float r, g, b; } Col;
 
 static Col rgb(float r, float g, float b) { Col c = {r, g, b}; return c; }
@@ -14,12 +16,41 @@ static const Col WHITE = {255, 255, 255}, BLACK = {0, 0, 0};
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 static float smooth(float e0, float e1, float x) { float t = clampf((x - e0) / (e1 - e0), 0.f, 1.f); return t * t * (3.f - 2.f * t); }
 static Col mixc(Col a, Col b, float t) { t = clampf(t, 0.f, 1.f); return rgb(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t); }
-static float fs(float x) { return (float)S(1) * x; } /* a scaled size, keeping fractions */
+static float fs(float x) { return x * g_dpi / 96.f; } /* a scaled size, keeping fractions */
+/* Runs fn over the rows y0..y1 in bands, one per processor core: full screen has many times the window's pixels. */
+typedef void (*RowFn)(const void* a, int y0, int y1);
+static struct { RowFn fn; const void* a; int y0, y1, bands; volatile LONG next; } g_par;
+static void par_take(void) {
+    int b;
+    while ((b = InterlockedIncrement(&g_par.next) - 1) < g_par.bands) {
+        int n = g_par.y1 - g_par.y0;
+        g_par.fn(g_par.a, g_par.y0 + (int)((LONGLONG)n * b / g_par.bands), g_par.y0 + (int)((LONGLONG)n * (b + 1) / g_par.bands));
+    }
+}
+static VOID CALLBACK par_work(PTP_CALLBACK_INSTANCE i, PVOID ctx, PTP_WORK w) { (void)i; (void)ctx; (void)w; par_take(); }
+static void par_rows(RowFn fn, const void* a, int y0, int y1) { /* only the window's thread draws, so one job at a time */
+    static PTP_WORK work;
+    static int cores;
+    if (!cores) {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        cores = si.dwNumberOfProcessors > 12 ? 12 : (int)si.dwNumberOfProcessors;
+        work = CreateThreadpoolWork(par_work, NULL, NULL);
+    }
+    if (y1 <= y0) return;
+    if (!work || cores < 2 || y1 - y0 < 48) { fn(a, y0, y1); return; }
+    g_par.fn = fn; g_par.a = a; g_par.y0 = y0; g_par.y1 = y1; g_par.bands = cores * 2; g_par.next = 0;
+    for (int i = 1; i < cores; i++) SubmitThreadpoolWork(work);
+    par_take();
+    WaitForThreadpoolWorkCallbacks(work, FALSE);
+}
 static double g_anim_t;   /* seconds, for things that move on their own */
 static float g_ring_phase; /* the online tile's rings, moving out while it's picked */
 
 /* Blends colour k over the pixel at (x, y) by a (0..1). */
 static void put(Canvas* c, int x, int y, Col k, float a) {
+    x += c->ox;
+    y += c->oy;
     if (a <= 0.f || x < 0 || y < 0 || x >= c->w || y >= c->h) return;
     if (a > 1.f) a = 1.f;
     uint32_t* p = &c->px[y * c->w + x];
@@ -86,9 +117,10 @@ static void fill_triangle(Canvas* c, float ax, float ay, float bx, float by, flo
 }
 
 /* The background: light grey with fine horizontal lines, whitest across the middle. */
-static void draw_stripes(Canvas* c) {
+static void stripe_rows(const void* a, int y0, int y1) {
+    const Canvas* c = a;
     int period = S(4) < 3 ? 3 : S(4);
-    for (int y = 0; y < c->h; y++) {
+    for (int y = y0; y < y1; y++) {
         float v = (y + .5f) / c->h, mid = 1.f - 4.f * (v - .5f) * (v - .5f);
         float row = 214.f + 36.f * mid - ((y % period) == 0 ? 7.f : 0.f);
         for (int x = 0; x < c->w; x++) {
@@ -99,6 +131,7 @@ static void draw_stripes(Canvas* c) {
         }
     }
 }
+static void draw_stripes(Canvas* c) { par_rows(stripe_rows, c, 0, c->h); }
 
 /* ---- tile pictures: drawn from shapes, one look per game ---- */
 enum { ART_RESORT, ART_PARTY, ART_MP9, ART_ONLINE, ART_OTHER, ART_SPORTS, ART_PLAY, ART_MUSIC, ART_VACATION };
@@ -524,9 +557,20 @@ static Col tile_pixel(int who, float u, float v, float aspect, float pix) {
 /* Each game tile's inside, kept at the size it was last drawn (redrawn only when that changes). */
 typedef struct { int w, h; uint32_t* px; } TileCache;
 static TileCache g_tc[NGAMES][2]; /* the home screen's size and the game page's */
+static BOOL g_layer_ok; /* render_channels' kept picture of what isn't moving */
 static void invalidate_tile_cache(void) {
+    g_layer_ok = FALSE;
     for (int i = 0; i < NGAMES; i++)
         for (int j = 0; j < 2; j++) g_tc[i][j].w = 0;
+}
+typedef struct { int who, w, h; uint32_t* px; } InsideJob;
+static void inside_rows(const void* a, int y0, int y1) {
+    const InsideJob* t = a;
+    for (int y = y0; y < y1; y++)
+        for (int x = 0; x < t->w; x++) {
+            Col k = tile_pixel(t->who, (x + .5f) / t->w, (y + .5f) / t->h, (float)t->w / t->h, 1.f / t->h);
+            t->px[y * t->w + x] = ((uint32_t)clampf(k.r, 0, 255) << 16) | ((uint32_t)clampf(k.g, 0, 255) << 8) | (uint32_t)clampf(k.b, 0, 255);
+        }
 }
 static const uint32_t* tile_inside(int who, int iw, int ih) {
     if (who < 0 || iw <= 0 || ih <= 0) return NULL;
@@ -541,31 +585,39 @@ static const uint32_t* tile_inside(int who, int iw, int ih) {
         if (!t->px) { t->w = 0; return NULL; }
         t->w = iw;
         t->h = ih;
-        for (int y = 0; y < ih; y++)
-            for (int x = 0; x < iw; x++) {
-                Col k = tile_pixel(who, (x + .5f) / iw, (y + .5f) / ih, (float)iw / ih, 1.f / ih);
-                t->px[y * iw + x] = ((uint32_t)clampf(k.r, 0, 255) << 16) | ((uint32_t)clampf(k.g, 0, 255) << 8) | (uint32_t)clampf(k.b, 0, 255);
-            }
+        InsideJob job = {who, iw, ih, t->px};
+        par_rows(inside_rows, &job, 0, ih);
     }
     return t->px;
 }
 
+/* What draw_tile, draw_channel and draw_shape hand to the cores. */
+typedef struct {
+    Canvas* c;
+    float x, y, w, h, radius, lit, shine, op, bw, shadow;
+    int who;
+    const uint32_t* inside;
+    Col top, bot, border;
+} Shape;
+
 /* A tile: soft shadow, a dark rim (blue and glowing as lit goes to 1), a silver bevel, then the picture.
    who: a game, or -1 for Play online. shine: where a sweep of light is across it (< 0: none); op: 0..1. */
-static void draw_tile(Canvas* c, float x, float y, float w, float h, float radius, int who, float lit, float shine, float op) {
-    if (op <= .01f || w < 16 || h < 16) return;
-    x = roundf(x); y = roundf(y); w = roundf(w); h = roundf(h);
+static void draw_tile_rows(const void* a, int y0, int y1) {
+    const Shape* q_ = a;
+    Canvas* c = q_->c;
+    float x = q_->x, y = q_->y, w = q_->w, h = q_->h;
+    float radius = q_->radius, lit = q_->lit, shine = q_->shine, op = q_->op;
+    int who = q_->who;
+    const uint32_t* inside = q_->inside;
     float rim = fs(3.f), bevel = fs(4.f), pad = fs(16.f);
     float cx = x + w / 2, cy = y + h / 2, hw = w / 2, hh = h / 2;
     int ix = (int)roundf(x + rim + bevel), iy = (int)roundf(y + rim + bevel);
     int iw = (int)roundf(w - 2 * (rim + bevel)), ih = (int)roundf(h - 2 * (rim + bevel));
-    const uint32_t* inside = tile_inside(who, iw, ih);
     Col rim_col = mixc(rgb(74, 74, 74), rgb(28, 160, 232), lit);
     float glow = lit * (.62f + .2f * sinf((float)g_anim_t * 4.5f));
-    for (int py = (int)(y - pad); py < (int)(y + h + pad); py++) {
-        if (py < 0 || py >= c->h) continue;
+    for (int py = y0; py < y1; py++) {
         for (int px = (int)(x - pad); px < (int)(x + w + pad); px++) {
-            if (px < 0 || px >= c->w) continue;
+            if (px < -c->ox || px >= c->w - c->ox) continue;
             float fx = px + .5f - cx, fy = py + .5f - cy;
             put(c, px, py, BLACK, op * .26f * (1.f - smooth(-fs(2.f), fs(12.f), sd_round_box(fx, fy - fs(5.f), hw, hh, radius))));
             float d = sd_round_box(fx, fy, hw, hh, radius);
@@ -596,11 +648,27 @@ static void draw_tile(Canvas* c, float x, float y, float w, float h, float radiu
         }
     }
 }
+static void draw_tile(Canvas* c, float x, float y, float w, float h, float radius, int who, float lit, float shine, float op) {
+    if (op <= .01f || w < 16 || h < 16) return;
+    x = roundf(x); y = roundf(y); w = roundf(w); h = roundf(h);
+    float edge = fs(3.f) + fs(4.f), pad = fs(16.f); /* rim and bevel */
+    Shape s = {.c = c, .x = x, .y = y, .w = w, .h = h, .radius = radius, .who = who, .lit = lit, .shine = shine, .op = op};
+    s.inside = tile_inside(who, (int)roundf(w - 2 * edge), (int)roundf(h - 2 * edge));
+    int y0 = (int)(y - pad), y1 = (int)ceilf(y + h + pad);
+    if (y0 < -c->oy) y0 = -c->oy;
+    if (y1 > c->h - c->oy) y1 = c->h - c->oy;
+    par_rows(draw_tile_rows, &s, y0, y1);
+}
 
 /* A plain rounded shape: optional shadow, top-to-bottom gradient, border. */
-static void draw_shape(Canvas* c, float x, float y, float w, float h, float radius, Col top, Col bot, Col border, float bw, float shadow) {
+static void draw_shape_rows(const void* a, int y0, int y1) {
+    const Shape* q_ = a;
+    Canvas* c = q_->c;
+    float x = q_->x, y = q_->y, w = q_->w, h = q_->h;
+    float radius = q_->radius, bw = q_->bw, shadow = q_->shadow;
+    Col top = q_->top, bot = q_->bot, border = q_->border;
     float pad = fs(10.f), cx = x + w / 2, cy = y + h / 2;
-    for (int py = (int)(y - pad); py < (int)(y + h + pad); py++)
+    for (int py = y0; py < y1; py++)
         for (int px = (int)(x - pad); px < (int)(x + w + pad); px++) {
             float fx = px + .5f - cx, fy = py + .5f - cy;
             if (shadow > 0) put(c, px, py, BLACK, shadow * (1.f - smooth(-fs(1.f), fs(8.f), sd_round_box(fx, fy - fs(3.f), w / 2, h / 2, radius))));
@@ -611,9 +679,29 @@ static void draw_shape(Canvas* c, float x, float y, float w, float h, float radi
             put(c, px, py, k, cov);
         }
 }
+static void draw_shape(Canvas* c, float x, float y, float w, float h, float radius, Col top, Col bot, Col border, float bw, float shadow) {
+    float pad = fs(10.f);
+    Shape s = {.c = c, .x = x, .y = y, .w = w, .h = h, .radius = radius, .top = top, .bot = bot, .border = border, .bw = bw, .shadow = shadow};
+    int y0 = (int)(y - pad), y1 = (int)ceilf(y + h + pad);
+    if (y0 < -c->oy) y0 = -c->oy;
+    if (y1 > c->h - c->oy) y1 = c->h - c->oy;
+    par_rows(draw_shape_rows, &s, y0, y1);
+}
+
+/* A tick box or radio button, size pixels across, at (x, y): Windows' own don't grow with the layout. */
+static void draw_check(Canvas* c, float x, float y, float size, BOOL on, BOOL radio, BOOL hot) {
+    float r = radio ? size / 2 : size * .2f;
+    BOOL fill = on && !radio;
+    draw_shape(c, x, y, size, size, r, fill ? rgb(30, 144, 230) : WHITE, fill ? rgb(0, 104, 196) : rgb(244, 244, 244),
+               hot || on ? rgb(0, 112, 204) : rgb(120, 120, 120), size * (on && radio ? .28f : .075f), 0);
+    if (fill) {
+        fill_capsule(c, x + size * .26f, y + size * .52f, x + size * .43f, y + size * .7f, size * .06f, WHITE);
+        fill_capsule(c, x + size * .43f, y + size * .7f, x + size * .75f, y + size * .32f, size * .06f, WHITE);
+    }
+}
 
 /* ---- text on top ---- */
-static HFONT g_font_heading, g_font_pill, g_font_sym, g_font_link;
+static HFONT g_font_heading, g_font_pill, g_font_sym, g_font_link, g_font_clock, g_font_date;
 static void text_in(HDC dc, const wchar_t* s, int x, int y, int w, int h, HFONT f, COLORREF k, UINT fmt) {
     SelectObject(dc, f);
     SetTextColor(dc, k);
@@ -788,7 +876,7 @@ static void play_click(void) {
 
 /* ================= the screens ================= */
 /* g_page: a game (0..NGAMES-1), PAGE_ONLINE, or PAGE_HOME, the "Which game would you like to play?" screen. */
-enum { HIT_ONLINE = NGAMES, HIT_BACK = 50, HIT_MUSIC, HIT_MUSICDIR, HIT_AUTOUPDATE, HIT_ARTDIR, HIT_OPTIONS, HIT_PREV, HIT_NEXT, HIT_DOT0 };
+enum { HIT_ONLINE = NGAMES, HIT_BACK = 50, HIT_MUSIC, HIT_MUSICDIR, HIT_AUTOUPDATE, HIT_ARTDIR, HIT_OPTIONS, HIT_PREV, HIT_NEXT, HIT_FULL, HIT_QUIT, HIT_DOT0 };
 /* The home screen's look: the Wii Menu's channels (the default), or the classic big tiles. */
 static BOOL look_wii(void) {
     wchar_t v[16] = L"";
@@ -799,9 +887,12 @@ static void go_back(void); /* hub.c: from a game's mods to the game, otherwise h
 static int g_mods_game; /* the game whose Mods page is open (modhub.c) */
 static int g_home_page; /* which page of tiles the home screen shows */
 typedef struct { int x, y, w, h, id; } Hit; /* in pixels */
-static Hit g_hits[16];
+static Hit g_hits[24];
 static int g_nhits, g_hover = -1, g_sel = -1, g_pressed = -1, g_last_tile = 0;
 static BOOL g_tracking;
+static BOOL g_full;     /* full screen */
+static int g_ox, g_oy;  /* the layout's corner in the window: 0, 0 unless full screen has room to spare */
+static void set_full(BOOL on); /* hub.c */
 static wchar_t g_note[NGAMES + 1][160]; /* the line under each tile, and the online button's */
 static BOOL g_note_hot[NGAMES + 1];     /* an update is waiting: shown in blue */
 static HBITMAP g_cache;
@@ -820,6 +911,7 @@ static void redraw(void) {
 
 /* Layout, in 96-DPI units, of the 880 x 528 window. Tiles are wide (about 4:3), like the pictures. */
 #define CLIENT_W 880
+#define CLIENT_H 528
 #define TILE_Y 104
 #define TILE_GAP 28
 #define ONLINE_W 320
@@ -867,11 +959,24 @@ static int ch_item_id(int k) { return k < NGAMES ? k : HIT_ONLINE; }
 static int ch_x(int k) { return CH_X0 + (k % CH_COLS) * (CH_W + CH_GAP); }
 static int ch_y(int k) { return CH_Y0 + (k / CH_COLS % CH_ROWS) * (CH_H + CH_GAP); }
 
+/* The small round buttons: full screen, and Close while it's full (there's no title bar to do it). */
+static void mini_button(int id, int* x, int* y, int* r) {
+    BOOL wii = look_wii();
+    *x = id == HIT_FULL ? (wii ? CLIENT_W - 180 : 856) : (wii ? 180 : 816);
+    *y = wii ? POD_Y : 28;
+    *r = wii ? 20 : 15;
+}
 static void add_hit(int x, int y, int w, int h, int id) {
-    if (g_nhits < 16) g_hits[g_nhits++] = (Hit){S(x), S(y), S(w), S(h), id};
+    if (g_nhits < 24) g_hits[g_nhits++] = (Hit){S(x), S(y), S(w), S(h), id};
 }
 static void layout_hits(void) {
     g_nhits = 0;
+    if (g_page == PAGE_HOME)
+        for (int id = HIT_FULL; id <= (g_full ? HIT_QUIT : HIT_FULL); id++) {
+            int x, y, r;
+            mini_button(id, &x, &y, &r);
+            add_hit(x - r, y - r, 2 * r, 2 * r, id);
+        }
     if (g_page == PAGE_HOME && look_wii()) {
         for (int k = 0; k < ch_items() && k < CH_COLS * CH_ROWS; k++) add_hit(ch_x(k), ch_y(k), CH_W, CH_H, ch_item_id(k));
         add_hit(POD_LX - 40, POD_Y - 40, 80, 80, HIT_OPTIONS);
@@ -893,7 +998,9 @@ static void layout_hits(void) {
         add_hit(24, 18, 120, 44, HIT_BACK);
     }
 }
-static int hit_at(int x, int y) {
+static int hit_at(int x, int y) { /* a point in the window, in pixels */
+    x -= g_ox;
+    y -= g_oy;
     for (int i = 0; i < g_nhits; i++)
         if (x >= g_hits[i].x && y >= g_hits[i].y && x < g_hits[i].x + g_hits[i].w && y < g_hits[i].y + g_hits[i].h) return g_hits[i].id;
     return -1;
@@ -1010,10 +1117,10 @@ static const Section SECTIONS[] = {
     {1, 374, 118, NULL, L"Join a friend's server"},
     {2, 84, 246, NULL, L"Your mods"},
     {2, 340, 172, NULL, L"Dolphin"},
-    {3, 84, 92, NULL, L"Look"},
-    {3, 194, 72, NULL, L"Updates"},
-    {3, 282, 106, NULL, L"Music"},
-    {3, 402, 84, NULL, L"Tile art"},
+    {3, 84, 120, NULL, L"Look"},
+    {3, 222, 72, NULL, L"Updates"},
+    {3, 310, 106, NULL, L"Music"},
+    {3, 430, 84, NULL, L"Tile art"},
 };
 static HFONT g_font_section;
 
@@ -1032,10 +1139,10 @@ static TilePose home_pose(int i, double t) {
         op *= 1.f - .55f * clampf(l, 0, 1);
     }
     TilePose p;
-    p.w = (float)S(1) * bw * s;
-    p.h = (float)S(1) * bh * s;
-    p.x = (float)S(1) * (bx + bw / 2.f) - p.w / 2;
-    p.y = (float)S(1) * (by + bh / 2.f + dy) - p.h / 2;
+    p.w = fs(1) * bw * s;
+    p.h = fs(1) * bh * s;
+    p.x = fs(1) * (bx + bw / 2.f) - p.w / 2;
+    p.y = fs(1) * (by + bh / 2.f + dy) - p.h / 2;
     p.op = op;
     p.text = op > .6f;
     return p;
@@ -1043,18 +1150,20 @@ static TilePose home_pose(int i, double t) {
 
 /* A channel: a rounded white frame (blue and glowing as lit goes to 1) around the game's picture, or the faint
    stripes of an empty one, with a little gloss over the top. who: a game, -1 Play online, -3 empty. */
-static void draw_channel(Canvas* c, float x, float y, float w, float h, int who, float lit, float op) {
-    if (op <= .01f) return;
-    x = roundf(x); y = roundf(y); w = roundf(w); h = roundf(h);
+static void draw_channel_rows(const void* a, int y0, int y1) {
+    const Shape* q_ = a;
+    Canvas* c = q_->c;
+    float x = q_->x, y = q_->y, w = q_->w, h = q_->h;
+    float lit = q_->lit, op = q_->op;
+    int who = q_->who;
+    const uint32_t* inside = q_->inside;
     float r = fs(14.f), frame = fs(3.f), pad = fs(14.f), cx = x + w / 2, cy = y + h / 2;
     int iw = (int)(w - 2 * frame), ih = (int)(h - 2 * frame), ix = (int)(x + frame), iy = (int)(y + frame);
-    const uint32_t* inside = who >= 0 ? tile_inside(who, iw, ih) : NULL;
     Col edge = mixc(rgb(184, 186, 190), rgb(30, 160, 238), lit);
     float glow = lit * (.55f + .2f * sinf((float)g_anim_t * 4.5f));
-    for (int py = (int)(y - pad); py < (int)(y + h + pad); py++) {
-        if (py < 0 || py >= c->h) continue;
+    for (int py = y0; py < y1; py++) {
         for (int px = (int)(x - pad); px < (int)(x + w + pad); px++) {
-            if (px < 0 || px >= c->w) continue;
+            if (px < -c->ox || px >= c->w - c->ox) continue;
             float fx = px + .5f - cx, fy = py + .5f - cy, d = sd_round_box(fx, fy, w / 2, h / 2, r);
             put(c, px, py, BLACK, op * .12f * (1.f - smooth(-fs(1.f), fs(7.f), sd_round_box(fx, fy - fs(3.f), w / 2, h / 2, r))));
             if (glow > 0 && d > 0) put(c, px, py, rgb(40, 180, 245), op * glow * (1.f - smooth(0.f, fs(10.f), d)));
@@ -1078,6 +1187,17 @@ static void draw_channel(Canvas* c, float x, float y, float w, float h, int who,
         }
     }
 }
+static void draw_channel(Canvas* c, float x, float y, float w, float h, int who, float lit, float op) {
+    if (op <= .01f) return;
+    x = roundf(x); y = roundf(y); w = roundf(w); h = roundf(h);
+    float frame = fs(3.f), pad = fs(14.f);
+    Shape s = {.c = c, .x = x, .y = y, .w = w, .h = h, .who = who, .lit = lit, .op = op};
+    s.inside = who >= 0 ? tile_inside(who, (int)(w - 2 * frame), (int)(h - 2 * frame)) : NULL;
+    int y0 = (int)(y - pad), y1 = (int)ceilf(y + h + pad);
+    if (y0 < -c->oy) y0 = -c->oy;
+    if (y1 > c->h - c->oy) y1 = c->h - c->oy;
+    par_rows(draw_channel_rows, &s, y0, y1);
+}
 
 /* The bar along the bottom: a pale panel whose top rises into a round pod at each end, as the Wii Menu's does. */
 static float bar_sd(float px, float py) {
@@ -1085,22 +1205,49 @@ static float bar_sd(float px, float py) {
     float a = hypotf(px - fs(POD_LX), py - fs(POD_Y)) - fs(POD_R), b = hypotf(px - fs(POD_RX), py - fs(POD_Y)) - fs(POD_R);
     return fminf(flat, fminf(a, b));
 }
-static void draw_bar(Canvas* c) {
-    int y0 = (int)fs(POD_Y - POD_R - 12);
-    for (int py = y0; py < c->h; py++)
-        for (int px = 0; px < c->w; px++) {
+static void bar_rows(const void* a, int y0, int y1) { /* as wide as the screen, and down to its bottom */
+    Canvas* c = (Canvas*)a;
+    int bottom = c->h - c->oy;
+    for (int py = y0; py < y1; py++)
+        for (int px = -c->ox; px < c->w - c->ox; px++) {
             float d = bar_sd(px + .5f, py + .5f);
             if (d > 0) { put(c, px, py, BLACK, .10f * (1.f - smooth(0.f, fs(8.f), d))); continue; }
-            float v = (py - fs(BAR_TOP - 20)) / (c->h - fs(BAR_TOP - 20));
+            float v = (py - fs(BAR_TOP - 20)) / (bottom - fs(BAR_TOP - 20));
             Col k = mixc(rgb(244, 246, 248), rgb(214, 220, 226), v);
             k = mixc(rgb(150, 182, 206), k, clampf(-d - fs(2.f) + .5f, 0, 1)); /* the blue-grey edge */
             k = mixc(k, WHITE, .5f * clampf(1.f - (-d - fs(2.f)) / fs(4.f), 0, 1) * (-d > fs(2.f))); /* light under it */
             put(c, px, py, k, clampf(.5f - d, 0, 1));
         }
 }
+static void draw_bar(Canvas* c) { par_rows(bar_rows, c, (int)fs(POD_Y - POD_R - 12), c->h - c->oy); }
 static void draw_pod_button(Canvas* c, int cx, int cy, BOOL hot) {
     draw_shape(c, fs(cx - 38), fs(cy - 38), fs(76), fs(76), fs(38), WHITE, rgb(226, 228, 232), hot ? rgb(30, 160, 238) : rgb(160, 170, 180),
                fs(hot ? 3.f : 2.f), .14f);
+}
+
+static void draw_mini_buttons(Canvas* c) {
+    for (int id = HIT_FULL; id <= (g_full ? HIT_QUIT : HIT_FULL); id++) {
+        int x, y, r;
+        mini_button(id, &x, &y, &r);
+        BOOL hot = g_hover == id;
+        Col k = hot ? rgb(20, 130, 210) : rgb(96, 104, 114);
+        draw_shape(c, fs(x - r), fs(y - r), fs(2 * r), fs(2 * r), fs(r), WHITE, rgb(226, 228, 232), hot ? rgb(30, 160, 238) : rgb(160, 170, 180), fs(1.6f), .14f);
+        float u = r * .42f, v = r * .12f, pen = r * .065f;
+        if (id == HIT_QUIT) {
+            u *= .85f;
+            fill_capsule(c, fs(x - u), fs(y - u), fs(x + u), fs(y + u), fs(pen * 1.2f), k);
+            fill_capsule(c, fs(x + u), fs(y - u), fs(x - u), fs(y + u), fs(pen * 1.2f), k);
+            continue;
+        }
+        for (int q = 0; q < 4; q++) { /* a screen's corners, pointing out; in, to leave */
+            float sx = q & 1 ? 1.f : -1.f, sy = q & 2 ? 1.f : -1.f, at = g_full ? v * 1.6f : u, to = g_full ? u : v;
+            fill_capsule(c, fs(x + sx * at), fs(y + sy * at), fs(x + sx * to), fs(y + sy * at), fs(pen), k);
+            fill_capsule(c, fs(x + sx * at), fs(y + sy * at), fs(x + sx * at), fs(y + sy * to), fs(pen), k);
+        }
+    }
+}
+static const wchar_t* mini_text(void) { /* what the one under the pointer does */
+    return g_hover == HIT_QUIT ? L"Close Recomp Hub" : g_hover != HIT_FULL ? NULL : g_full ? L"Leave full screen (F11 or Esc)" : L"Full screen (F11)";
 }
 
 static void render_channels(HDC dc, Canvas* c, double t) {
@@ -1113,8 +1260,37 @@ static void render_channels(HDC dc, Canvas* c, double t) {
         order[no++] = k;
     }
     if (sel_k >= 0) order[no++] = sel_k;
+    /* Once they've dropped in, the channels at rest and the bar are drawn once and kept: a frame is then that picture
+       and whatever moves. Those with a drawn title stay out, as text goes on every frame. */
+    static uint32_t* layer;
+    static unsigned layer_slots;
+    unsigned rest = 0;
+    if (t - g_intro_t0 > g_intro_len + CH_COLS * CH_ROWS * .03)
+        for (int k = 0; k < CH_COLS * CH_ROWS; k++) {
+            int id = k < n ? ch_item_id(k) : -1;
+            if (id < 0 || (id < NGAMES && k != sel_k && g_pic[id].px && fabsf(g_ta[id].scale - 1.f) <= .002f && g_ta[id].lit <= .004f)) rest |= 1u << k;
+        }
+    size_t bytes = (size_t)c->w * c->h * 4;
+    if (rest && (!g_layer_ok || layer_slots != rest)) {
+        if (!g_layer_ok) { free(layer); layer = malloc(bytes); }
+        if (layer) {
+            Canvas l = *c;
+            l.px = layer;
+            if (g_bg) memcpy(layer, g_bg, bytes); else draw_stripes(&l);
+            for (int k = 0; k < CH_COLS * CH_ROWS; k++)
+                if (rest >> k & 1) draw_channel(&l, fs(ch_x(k)), fs(ch_y(k)), fs(CH_W), fs(CH_H), k < n ? ch_item_id(k) : -3, 0.f, 1.f);
+            draw_bar(&l);
+            g_layer_ok = TRUE;
+            layer_slots = rest;
+        }
+    }
+    if (rest && !layer) rest = 0;
+    if (rest) memcpy(c->px, layer, bytes);
+    else if (g_bg) memcpy(c->px, g_bg, bytes);
+    else draw_stripes(c);
     for (int q = 0; q < no; q++) {
         int k = order[q], id = k < n ? ch_item_id(k) : -1;
+        if (rest >> k & 1) continue;
         float in = (float)((t - g_intro_t0 - k * .03) / g_intro_len), op = smooth(0.f, .5f, in);
         float s = (.94f + .06f * ease_out_back(in)) * (id >= 0 ? g_ta[id].scale : 1.f);
         if (g_launch == id && id >= 0) {
@@ -1137,8 +1313,9 @@ static void render_channels(HDC dc, Canvas* c, double t) {
             GdiFlush();
         }
     }
-    draw_bar(c);
+    if (!rest) draw_bar(c);
     BOOL mon = music_on();
+    draw_mini_buttons(c);
     draw_pod_button(c, POD_LX, POD_Y, g_hover == HIT_OPTIONS);
     draw_pod_button(c, POD_RX, POD_Y, g_hover == HIT_MUSIC);
     /* the Options button's mark: four little squares, the hub's channels */
@@ -1158,20 +1335,17 @@ static void render_channels(HDC dc, Canvas* c, double t) {
     wchar_t clock[32], date[32];
     _snwprintf(clock, 32, L"%d:%02d %s", now.wHour % 12 ? now.wHour % 12 : 12, now.wMinute, now.wHour < 12 ? L"AM" : L"PM");
     _snwprintf(date, 32, L"%s %d/%d", days[now.wDayOfWeek % 7], now.wMonth, now.wDay);
-    static HFONT clock_font, date_font;
-    if (!clock_font) {
-        clock_font = CreateFontW(-S(40), 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI Light");
-        date_font = CreateFontW(-S(21), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    }
-    text_in(dc, clock, 0, S(450) + S(1), c->w, S(48), clock_font, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
-    text_in(dc, clock, 0, S(450), c->w, S(48), clock_font, RGB(128, 132, 138), DT_CENTER | DT_SINGLELINE);
-    text_in(dc, date, 0, S(496), c->w, S(26), date_font, RGB(118, 124, 132), DT_CENTER | DT_SINGLELINE);
+    text_in(dc, clock, 0, S(450) + S(1), S(CLIENT_W), S(48), g_font_clock, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
+    text_in(dc, clock, 0, S(450), S(CLIENT_W), S(48), g_font_clock, RGB(128, 132, 138), DT_CENTER | DT_SINGLELINE);
+    text_in(dc, date, 0, S(496), S(CLIENT_W), S(26), g_font_date, RGB(118, 124, 132), DT_CENTER | DT_SINGLELINE);
     /* the picked channel's name and how it stands, just above the bar */
     if (g_sel >= 0 && g_sel <= NGAMES) {
         wchar_t cap[300];
         _snwprintf(cap, 300, L"%s  \x00B7  %s", g_sel < NGAMES ? GAMES[g_sel].title : L"Play online", g_note[g_sel]);
-        text_in(dc, cap, 0, S(CH_Y0 + CH_ROWS * (CH_H + CH_GAP) + 2), c->w, S(24), g_font, g_sel < NGAMES && g_note_hot[g_sel] ? RGB(0, 103, 192) : RGB(80, 86, 94),
+        text_in(dc, cap, 0, S(CH_Y0 + CH_ROWS * (CH_H + CH_GAP) + 2), S(CLIENT_W), S(24), g_font, g_sel < NGAMES && g_note_hot[g_sel] ? RGB(0, 103, 192) : RGB(80, 86, 94),
                 DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else if (mini_text()) {
+        text_in(dc, mini_text(), 0, S(CH_Y0 + CH_ROWS * (CH_H + CH_GAP) + 2), S(CLIENT_W), S(24), g_font, RGB(80, 86, 94), DT_CENTER | DT_SINGLELINE);
     }
 }
 
@@ -1200,10 +1374,12 @@ static void draw_page_turns(Canvas* c) {
 static void render(HDC dc, Canvas* c) {
     const COLORREF BLUE = RGB(0, 103, 192);
     double t = now_s();
-    if (g_bg) memcpy(c->px, g_bg, (size_t)c->w * c->h * 4);
+    BOOL channels = g_page == PAGE_HOME && look_wii();
+    if (channels) ; /* lays down its own background */
+    else if (g_bg) memcpy(c->px, g_bg, (size_t)c->w * c->h * 4);
     else draw_stripes(c);
     SetBkMode(dc, TRANSPARENT);
-    if (g_page == PAGE_HOME && look_wii()) {
+    if (channels) {
         render_channels(dc, c, t);
     } else if (g_page == PAGE_HOME) {
         BOOL au = auto_update_on(), mon = music_on();
@@ -1237,6 +1413,7 @@ static void render(HDC dc, Canvas* c) {
             }
         }
         draw_page_turns(c);
+        draw_mini_buttons(c);
         /* "Keep games up to date": a rounded check box */
         draw_shape(c, fs(24), fs(487), fs(20), fs(20), fs(5), au ? rgb(30, 144, 230) : WHITE, au ? rgb(0, 104, 196) : rgb(236, 236, 236),
                    g_hover == HIT_AUTOUPDATE ? rgb(28, 160, 232) : rgb(130, 130, 130), fs(1.5f), 0);
@@ -1247,12 +1424,13 @@ static void render(HDC dc, Canvas* c) {
         draw_shape(c, fs(816), fs(474), fs(40), fs(40), fs(20), WHITE, rgb(226, 226, 226),
                    g_hover == HIT_MUSIC ? rgb(28, 160, 232) : rgb(120, 120, 120), fs(2), .18f);
         GdiFlush();
-        text_in(dc, L"Which game would you like to play?", S(1), S(26) + S(1), c->w, S(48), g_font_heading, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
-        text_in(dc, L"Which game would you like to play?", 0, S(26), c->w, S(48), g_font_heading, RGB(84, 84, 84), DT_CENTER | DT_SINGLELINE);
+        text_in(dc, L"Which game would you like to play?", S(1), S(26) + S(1), S(CLIENT_W), S(48), g_font_heading, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
+        text_in(dc, L"Which game would you like to play?", 0, S(26), S(CLIENT_W), S(48), g_font_heading, RGB(84, 84, 84), DT_CENTER | DT_SINGLELINE);
         for (int i = 0; i < NGAMES; i++)
             if (on_page(i) && pose[i].text)
                 text_in(dc, g_note[i], S(tile_x(i) - 14), S(TILE_Y + tile_h() + 12), S(tile_w() + 28), S(22), g_font, g_note_hot[i] ? BLUE : RGB(88, 88, 88),
                         DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (mini_text()) text_in(dc, mini_text(), S(640), S(50), S(231), S(20), g_font_small, RGB(80, 86, 94), DT_RIGHT | DT_SINGLELINE);
         text_in(dc, L"Keep games up to date", S(52), S(484), S(230), S(26), g_font, RGB(56, 56, 56), DT_VCENTER | DT_SINGLELINE);
         text_in(dc, L"Open the Tile art folder", S(CLIENT_W / 2 - 100), S(496), S(200), S(20), g_font_link, BLUE, DT_CENTER | DT_SINGLELINE);
         text_in(dc, L"Options", S(CLIENT_W / 2 - 60), S(474), S(120), S(20), g_font_link, BLUE, DT_CENTER | DT_SINGLELINE);
@@ -1311,10 +1489,11 @@ static void paint_window(HDC dc) {
         if (!g_cache) return;
         g_cache_w = w;
         g_cache_h = h;
+        g_layer_ok = FALSE;
         free(g_bg);
         g_bg = malloc((size_t)w * h * 4);
         if (g_bg) {
-            Canvas b = {w, h, g_bg};
+            Canvas b = {w, h, g_bg, 0, 0};
             draw_stripes(&b);
         }
         g_dirty = TRUE;
@@ -1322,10 +1501,12 @@ static void paint_window(HDC dc) {
     HDC mem = CreateCompatibleDC(dc);
     HGDIOBJ old = SelectObject(mem, g_cache);
     if (g_dirty) {
-        Canvas c = {w, h, g_cache_bits};
+        Canvas c = {w, h, g_cache_bits, g_ox, g_oy};
         GdiFlush();
         layout_hits();
+        SetViewportOrgEx(mem, g_ox, g_oy, NULL); /* text draws from the same corner as the shapes */
         render(mem, &c);
+        SetViewportOrgEx(mem, 0, 0, NULL);
         g_dirty = FALSE;
     }
     BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -1376,6 +1557,10 @@ static void activate(int id) {
     } else if (id == HIT_OPTIONS) {
         play_click();
         go_page(PAGE_OPTIONS);
+    } else if (id == HIT_FULL) {
+        set_full(!g_full);
+    } else if (id == HIT_QUIT) {
+        PostMessageW(g_wnd, WM_CLOSE, 0, 0);
     } else if (id == HIT_BACK) {
         go_back();
     } else if (id == HIT_AUTOUPDATE) {
