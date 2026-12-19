@@ -1,13 +1,16 @@
 # Recomp Hub
 
-One launcher for all four recomps:
+One launcher for all seven recomps:
 
 | Game | Recomp |
 |---|---|
 | Wii Sports | [SportsRecomp](https://github.com/Hottuck71/SportsRecomp) |
 | Wii Sports Resort | [ResortRecomp](https://github.com/Hottuck71/ResortRecomp) |
+| Wii Play | [PlayRecomp](https://github.com/Hottuck71/PlayRecomp) |
+| Wii Music | [MusicRecomp](https://github.com/Hottuck71/MusicRecomp) |
 | Wii Party | [PartyRecomp](https://github.com/Hottuck71/PartyRecomp) |
 | Mario Party 9 | [Party9Recomp](https://github.com/Hottuck71/Party9Recomp) |
+| Go Vacation | [VacationRecomp](https://github.com/Hottuck71/VacationRecomp) |
 
 Recomp Hub contains no game code or data, and it downloads none: each recomp's release contains none either, and
 the game is built on your PC from your own disc.
@@ -22,8 +25,8 @@ Put `RecompHub.exe` in a folder with plenty of free space (about 20 GB per game)
 1. **Pick a game** on the home screen. It looks like the Wii Menu: each game is a channel in a grid of twelve,
    then *Play online*, with the time and date in the bar below. Click a channel, or use the arrow keys and Enter.
    The round button on the left opens **Options** (the look, updates, music, tile pictures); the one on the right
-   switches the menu music on and off. Options can switch to the **Classic** look, which shows three games a page: Wii Sports, Wii Sports Resort and Wii Party, then
-   Mario Party 9 on the second page. The round arrows at the sides, the dots under the tiles, the mouse wheel,
+   switches the menu music on and off. Options can switch to the **Classic** look, which shows three games a page: Wii Sports,
+   Wii Sports Resort and Wii Play; Wii Music, Wii Party and Mario Party 9; then Go Vacation. The round arrows at the sides, the dots under the tiles, the mouse wheel,
    Page Up and Down, or the arrow keys past the last tile turn the page. The tiles drop in when the hub opens; the one you point at grows, glows and catches a sweep of
    light, and zooms with a little chime as it opens. *Back* (or Esc) returns.
 2. **Get the game files.** *Download & install* fetches that recomp's newest release from GitHub (about 160 MB)
@@ -42,7 +45,8 @@ Put `RecompHub.exe` in a folder with plenty of free space (about 20 GB per game)
 5. **Mods** (under the game's tile, once it's installed): mods made for Dolphin, for each game. *Add a mod* takes
    a .zip (or a codes .ini, .txt or .gct), *Add a folder* an unpacked one; tick each one on or off. The list says
    what each holds (texture pack, Riivolution disc mod, disc files, cheat codes) and where it plays:
-   - **Recomp**: the game reads it itself (Wii Sports 0.2.0, Wii Sports Resort 1.2.0, Wii Party and Mario Party 9 0.3.0 and later: texture packs, Riivolution and disc files,
+   - **Recomp**: the game reads it itself (Wii Sports 0.2.0, Wii Sports Resort 1.2.0, Wii Party and Mario Party 9 0.3.0 and later, and
+     Wii Play, Wii Music and Go Vacation from their first release: texture packs, Riivolution and disc files,
      Gecko and Action Replay codes that write memory).
    - **Dolphin**: what a recomp can't run, since its program is already translated: assembly codes (C2), code
      patches, new REL modules, and every mod for a recomp that doesn't read mods yet. Tick *Play this game in Dolphin* and *Play*
@@ -60,7 +64,8 @@ Put `RecompHub.exe` in a folder with plenty of free space (about 20 GB per game)
 
 The hub makes a `Tile art` folder next to itself. Put a picture for each game in it (.jpg, .png, .bmp or .gif), named
 after the game: `Wii Sports Resort.jpg` or `resort.jpg`, `Wii Party.jpg` or `party.jpg`, `Mario Party 9.jpg` or
-`marioparty9.jpg`, `Wii Sports.jpg` or `sports.jpg` (the recomp's name works too). The picture fills that game's tile, cropped to fit; wide pictures
+`marioparty9.jpg`, `Wii Sports.jpg` or `sports.jpg`, `Wii Play.jpg` or `play.jpg`, `Wii Music.jpg` or
+`music.jpg`, `Go Vacation.jpg` or `govacation.jpg` (the recomp's name works too). The picture fills that game's tile, cropped to fit; wide pictures
 (about 4:3) fit best. New pictures show up when you come back to the hub.
 
 A game without a picture of yours shows its box art instead: the hub downloads it once from
@@ -78,7 +83,7 @@ hub.
 
 ## Online
 
-One relay server works for all four games.
+One relay server works for all seven games.
 
 - **Set up my server for me** runs the relay hidden on this PC, adds a Windows Firewall rule (Windows asks first),
   asks your router to forward TCP port 51020 (UPnP), shows your addresses, and points every installed game at the
@@ -110,12 +115,12 @@ static const Game GAMES[] = {
     {L"Wii Sports", L"SportsRecomp", L"Hottuck71/SportsRecomp", L"Tennis, baseball, bowling, ..."},
     ...
 };
-#define NGAMES 4
+#define NGAMES 7
 ```
 
 Add a line (title, folder name, GitHub `owner/repo`, one-line description), raise `NGAMES`, and build. The table's
 order is the home screen's, `PER_PAGE` (3) tiles to a page, with as many pages as it takes (a new recomp gets a plain
-blue tile; `game_art` in `src/look.c` picks each picture). The recomp must work the way these four do: a GitHub release with a `.zip` holding
+blue tile; `game_art` in `src/look.c` picks each picture). The recomp must work the way these do: a GitHub release with a `.zip` holding
 `Launcher.exe`, that launcher accepting `--test-build <disc>`, and the built game named `<folder name>-Game.exe`.
 
 ## How it works

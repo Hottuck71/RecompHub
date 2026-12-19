@@ -5,7 +5,7 @@
 #undef wWinMain
 
 static int failures;
-static int G_SPORTS, G_RESORT, G_PARTY, G_MP9; /* each game's place in GAMES, which is the home screen's order */
+static int G_SPORTS, G_RESORT, G_PARTY, G_MP9, G_PLAY, G_MUSIC, G_VACATION; /* each game's place in GAMES, which is the home screen's order */
 static int game_index(const wchar_t* repo) {
     for (int i = 0; i < NGAMES; i++)
         if (!wcscmp(GAMES[i].repo, repo)) return i;
@@ -18,6 +18,9 @@ int wmain(void) {
     G_SPORTS = game_index(L"SportsRecomp");
     G_RESORT = game_index(L"ResortRecomp");
     G_PARTY = game_index(L"PartyRecomp");
+    G_PLAY = game_index(L"PlayRecomp");
+    G_MUSIC = game_index(L"MusicRecomp");
+    G_VACATION = game_index(L"VacationRecomp");
     G_MP9 = game_index(L"Party9Recomp");
     wchar_t tmp[MAX_PATH], v[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
@@ -232,9 +235,9 @@ int wmain(void) {
     hub_set("look", L"classic"); /* the classic tiles, for the checks below */
     int last = tile_x(PER_PAGE - 1) + tile_w();
     CHECK(tile_x(0) >= 20 + ARROW_W && last <= CLIENT_W - 20 - ARROW_W, L"%d tiles fit across a page, between its arrows (%d..%d)", PER_PAGE, tile_x(0), last);
-    CHECK(G_SPORTS == 0 && G_RESORT == 1 && G_PARTY == 2 && G_MP9 == 3 && HOME_PAGES == 2,
-          L"page 1: Wii Sports, Wii Sports Resort, Wii Party; page 2: Mario Party 9");
-    CHECK(tile_x(G_MP9) == (CLIENT_W - tile_w()) / 2, L"a page of one tile has it in the middle");
+    CHECK(G_SPORTS == 0 && G_RESORT == 1 && G_PLAY == 2 && G_MUSIC == 3 && G_PARTY == 4 && G_MP9 == 5 && G_VACATION == 6 && HOME_PAGES == 3,
+          L"page 1: Wii Sports, Wii Sports Resort, Wii Play; page 2: Wii Music, Wii Party, Mario Party 9; page 3: Go Vacation");
+    CHECK(tile_x(G_VACATION) == (CLIENT_W - tile_w()) / 2, L"a page of one tile has it in the middle");
     g_page = PAGE_HOME;
     BOOL hits_ok = TRUE;
     for (int i = 0; i < NGAMES; i++) {
@@ -246,11 +249,11 @@ int wmain(void) {
     layout_hits();
     CHECK(hit_at(S(CLIENT_W - 14 - ARROW_W / 2), S(arrow_y() + ARROW_H / 2)) == HIT_NEXT && hit_at(S(14 + ARROW_W / 2), S(arrow_y() + ARROW_H / 2)) == -1,
           L"page 1 has a next-page arrow and no previous one");
-    g_home_page = 1;
+    g_home_page = HOME_PAGES - 1;
     layout_hits();
     CHECK(hit_at(S(14 + ARROW_W / 2), S(arrow_y() + ARROW_H / 2)) == HIT_PREV && hit_at(S(CLIENT_W - 14 - ARROW_W / 2), S(arrow_y() + ARROW_H / 2)) == -1 &&
-          hit_at(S(tile_x(G_MP9) + tile_w() / 2), S(TILE_Y + tile_h() / 2)) == G_MP9 && hit_at(S(dot_x(0) + 7), S(DOTS_Y + 7)) == HIT_DOT0,
-          L"page 2: back arrow, Mario Party 9's tile, a dot per page");
+          hit_at(S(tile_x(G_VACATION) + tile_w() / 2), S(TILE_Y + tile_h() / 2)) == G_VACATION && hit_at(S(dot_x(0) + 7), S(DOTS_Y + 7)) == HIT_DOT0,
+          L"last page: back arrow, Go Vacation's tile, a dot per page");
     g_home_page = 0;
     layout_hits();
     CHECK(TILE_Y + tile_h() + 34 < ONLINE_Y, L"the line under each tile clears the Play online button");

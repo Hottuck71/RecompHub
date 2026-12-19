@@ -1,5 +1,6 @@
 /* Recomp Hub: one launcher for ResortRecomp (Wii Sports Resort), PartyRecomp (Wii Party), Party9Recomp
-   (Mario Party 9) and SportsRecomp (Wii Sports).
+   (Mario Party 9), SportsRecomp (Wii Sports), PlayRecomp (Wii Play), MusicRecomp (Wii Music) and VacationRecomp
+   (Go Vacation).
 
    For each game it downloads that recomp's latest release from GitHub, unpacks it into Games\<name> beside
    this program, and builds the game from the player's own disc by running that recomp's own launcher headless
@@ -7,7 +8,7 @@
    and online rooms.
 
    Online: "Set up my server for me" runs the relay server (wsr_relay.exe, shipped with every recomp; one relay
-   serves all four games) hidden on this PC, adds a Windows Firewall rule (Windows asks first), asks the router
+   serves every game) hidden on this PC, adds a Windows Firewall rule (Windows asks first), asks the router
    to open the port with UPnP, finds this PC's addresses, and points every installed game at the server.
    "Join a friend's server" points every installed game at someone else's.
 
@@ -51,7 +52,7 @@
 #include <wctype.h>
 #include <wincodec.h>
 
-#define HUB_VERSION L"1.8.0"
+#define HUB_VERSION L"1.9.0"
 #define RELAY_PORT 51020
 #define RELAY_PORT_S L"51020"
 #define FIREWALL_RULE L"Recomp Hub relay"
@@ -68,12 +69,18 @@ static const Game GAMES[] = { /* in the home screen's order: three to a page */
      L"Tennis, baseball, bowling, golf and boxing for up to four players."},
     {L"Wii Sports Resort", L"ResortRecomp", L"Hottuck71/ResortRecomp",
      L"Wuhu Island's sports: swordplay, bowling, archery, table tennis and more."},
+    {L"Wii Play", L"PlayRecomp", L"Hottuck71/PlayRecomp",
+     L"Nine quick games: Tanks!, laser hockey, fishing, billiards and more, for one or two players."},
+    {L"Wii Music", L"MusicRecomp", L"Hottuck71/MusicRecomp",
+     L"Jam on over 60 instruments, conduct an orchestra and ring handbells, for up to four players."},
     {L"Wii Party", L"PartyRecomp", L"Hottuck71/PartyRecomp",
      L"Board games, party modes and minigames for up to four players."},
     {L"Mario Party 9", L"Party9Recomp", L"Hottuck71/Party9Recomp",
      L"Mario Party's boards and minigames for up to four players."},
+    {L"Go Vacation", L"VacationRecomp", L"Hottuck71/VacationRecomp",
+     L"Kawawii Island's four resorts and their sports and rides, for up to four players."},
 };
-#define NGAMES 4
+#define NGAMES 7
 #define PER_PAGE 3 /* tiles on each page of the home screen */
 #define HOME_PAGES ((NGAMES + PER_PAGE - 1) / PER_PAGE)
 #define PAGE_ONLINE NGAMES

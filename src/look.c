@@ -101,17 +101,20 @@ static void draw_stripes(Canvas* c) {
 }
 
 /* ---- tile pictures: drawn from shapes, one look per game ---- */
-enum { ART_RESORT, ART_PARTY, ART_MP9, ART_ONLINE, ART_OTHER, ART_SPORTS };
+enum { ART_RESORT, ART_PARTY, ART_MP9, ART_ONLINE, ART_OTHER, ART_SPORTS, ART_PLAY, ART_MUSIC, ART_VACATION };
 static int game_art(int i) {
     if (!wcscmp(GAMES[i].repo, L"ResortRecomp")) return ART_RESORT;
     if (!wcscmp(GAMES[i].repo, L"PartyRecomp")) return ART_PARTY;
     if (!wcscmp(GAMES[i].repo, L"Party9Recomp")) return ART_MP9;
     if (!wcscmp(GAMES[i].repo, L"SportsRecomp")) return ART_SPORTS;
+    if (!wcscmp(GAMES[i].repo, L"PlayRecomp")) return ART_PLAY;
+    if (!wcscmp(GAMES[i].repo, L"MusicRecomp")) return ART_MUSIC;
+    if (!wcscmp(GAMES[i].repo, L"VacationRecomp")) return ART_VACATION;
     return ART_OTHER;
 }
 static COLORREF art_shadow(int art) { /* the colour under a tile's white title */
     static const COLORREF k[] = {RGB(16, 48, 132), RGB(196, 78, 0), RGB(112, 0, 14), RGB(0, 92, 62), RGB(30, 34, 96),
-                                 RGB(20, 96, 40)};
+                                 RGB(20, 96, 40), RGB(176, 84, 0), RGB(92, 20, 24), RGB(0, 84, 140)};
     return k[art];
 }
 static uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
@@ -202,6 +205,61 @@ static Col art_at(int art, float u, float v, float aspect, float pix) {
         k = mixc(k, BLACK, .18f * expf(-(sx * sx * 40.f + sy * sy * 900.f)));
         break;
     }
+    case ART_PLAY: { /* pale grey with big soft rings, and a crosshair on a target */
+        k = mixc(rgb(250, 250, 250), rgb(206, 212, 218), v);
+        static const float rings[][3] = {{.14f, .2f, .2f}, {.2f, .86f, .26f}, {.86f, .88f, .17f}, {.5f, .02f, .12f}};
+        static const Col tint[] = {{186, 224, 62}, {255, 178, 60}, {236, 120, 196}, {110, 196, 240}};
+        for (size_t n = 0; n < 4; n++) {
+            float dx = (u - rings[n][0]) * aspect, dy = v - rings[n][1], d = fabsf(sqrtf(dx * dx + dy * dy) - rings[n][2]);
+            k = mixc(k, tint[n], clampf(.5f - (d - .014f) / pix, 0, 1) * .9f);
+        }
+        float tx = (u - .78f) * aspect, ty = v - .28f, d = sqrtf(tx * tx + ty * ty), r = .17f;
+        if (d < r + pix) {
+            float band = d / r;
+            Col c = band < .28f ? rgb(226, 50, 44) : band < .52f ? WHITE : band < .78f ? rgb(255, 128, 0) : WHITE;
+            k = mixc(k, c, clampf(.5f - (d - r) / pix, 0, 1));
+        }
+        float cross = fminf(fabsf(tx), fabsf(ty));
+        if (d > r * .4f && d < r * 1.35f) k = mixc(k, rgb(60, 70, 84), clampf(.5f - (cross - pix * 1.1f) / pix, 0, 1));
+        break;
+    }
+    case ART_MUSIC: { /* a warm stage: gold light on deep red, and notes going up */
+        k = mixc(rgb(150, 40, 34), rgb(62, 14, 22), v);
+        float lx = (u - .5f) * aspect, ly = v + .25f;
+        float cone = fabsf(lx) / (ly * .62f);
+        k = mixc(k, rgb(255, 214, 120), .42f * (1.f - smooth(.35f, 1.f, cone)) * (1.f - .55f * v));
+        static const float notes[][3] = {{.12f, .34f, .05f}, {.26f, .80f, .042f}, {.86f, .28f, .055f}, {.76f, .84f, .04f}, {.5f, .13f, .034f}};
+        for (size_t n = 0; n < sizeof notes / sizeof *notes; n++) {
+            float r = notes[n][2], x = (u - notes[n][0]) * aspect, y = v - notes[n][1];
+            float ex = x * .94f - y * .34f, ey = (x * .34f + y * .94f) * 1.35f;
+            float head = sqrtf(ex * ex + ey * ey) - r;
+            float stem = fmaxf(fabsf(x - r * .92f) - r * .16f, fmaxf(y, -y - r * 3.4f));
+            float flag = fmaxf(fabsf(y + r * 3.1f - (x - r) * .7f) - r * .3f, fmaxf(r * .8f - x, x - r * 2.1f));
+            float note = fminf(head, fminf(stem, flag));
+            k = mixc(k, rgb(255, 232, 170), clampf(.5f - note / pix, 0, 1) * .95f);
+        }
+        break;
+    }
+    case ART_VACATION: { /* a beach: bright sky, the sea, sand and a palm */
+        if (v < .52f) k = mixc(rgb(40, 148, 236), rgb(182, 230, 255), v / .52f);
+        else k = mixc(rgb(20, 160, 196), rgb(92, 218, 214), (v - .52f) / .24f < 1.f ? (v - .52f) / .24f : 1.f);
+        float shore = .76f + .02f * sinf(ux * 7.f) + .05f * (u - .5f);
+        k = mixc(k, WHITE, clampf(.5f - (fabsf(v - shore) - .008f) / pix, 0, 1) * .9f);
+        if (v > shore) k = mixc(rgb(255, 232, 170), rgb(238, 200, 118), (v - shore) / (1.f - shore));
+        float gx = (u - .2f) * aspect, gy = v - .18f, g = sqrtf(gx * gx + gy * gy);
+        k = mixc(k, rgb(255, 246, 176), clampf(.5f - (g - .09f) / pix, 0, 1));
+        k = mixc(k, WHITE, .5f * expf(-g * g * 18.f));
+        float px = (u - .84f) * aspect, t = (v - .3f) / .58f; /* the trunk leans a little */
+        if (t > 0 && t < 1) k = mixc(k, rgb(140, 92, 48), clampf(.5f - (fabsf(px + .09f * (1.f - t) * (1.f - t) - .03f) - (.016f + .012f * t)) / pix, 0, 1));
+        float hx = px + .06f, hy = v - .3f;
+        for (int n = 0; n < 7; n++) { /* its leaves: arcs falling from the top */
+            float a = -3.0f + n * .47f, len = .24f, along = cosf(a) * hx + sinf(a) * hy;
+            float off = -sinf(a) * hx + cosf(a) * hy, droop = (cosf(a) > 0 ? -1.f : 1.f) * 1.5f * along * along;
+            if (along > 0 && along < len)
+                k = mixc(k, rgb(30, 142, 62), clampf(.5f - (fabsf(off + droop) - .026f * (1.f - along / len)) / pix, 0, 1));
+        }
+        break;
+    }
     case ART_ONLINE: { /* green with rings spreading out, like a signal */
         k = mixc(rgb(48, 206, 132), rgb(10, 120, 94), v);
         float dx = (u - .5f) * aspect, dy = v - 1.15f, d = sqrtf(dx * dx + dy * dy);
@@ -266,6 +324,9 @@ static const wchar_t* game_id(int i) { /* the USA disc each recomp is built from
     if (!wcscmp(GAMES[i].repo, L"PartyRecomp")) return L"SUPE01";
     if (!wcscmp(GAMES[i].repo, L"Party9Recomp")) return L"SSQE01";
     if (!wcscmp(GAMES[i].repo, L"SportsRecomp")) return L"RSPE01";
+    if (!wcscmp(GAMES[i].repo, L"PlayRecomp")) return L"RHAE01";
+    if (!wcscmp(GAMES[i].repo, L"MusicRecomp")) return L"R64E01";
+    if (!wcscmp(GAMES[i].repo, L"VacationRecomp")) return L"SGVEAF";
     return NULL;
 }
 static void cover_path(int i, wchar_t* out) {
@@ -365,6 +426,9 @@ static void ensure_art_folder(void) {
                         "  Wii Party.jpg           (or party.jpg)\r\n"
                         "  Mario Party 9.jpg       (or marioparty9.jpg)\r\n"
                         "  Wii Sports.jpg          (or sports.jpg)\r\n"
+                        "  Wii Play.jpg            (or play.jpg)\r\n"
+                        "  Wii Music.jpg           (or music.jpg)\r\n"
+                        "  Go Vacation.jpg         (or govacation.jpg)\r\n"
                         "Wide pictures fit best (about 4:3).\r\n"
                         "A game without a picture here shows its box art, downloaded from GameTDB into the Covers folder.\r\n";
         write_file(note, t, (DWORD)strlen(t));
